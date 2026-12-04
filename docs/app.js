@@ -21,280 +21,221 @@ function analyze(text) {
 if (typeof module !== 'undefined') module.exports = { analyze };
 
 if (typeof document !== 'undefined') (function () {
-  const $ = (s, el = document) => el.querySelector(s);
-  const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-  const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+  const $ = (q, el = document) => el.querySelector(q);
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const doc = document.documentElement;
-
-  // ------------------------------------------------------------------ loader
-  const loader = $('#loader');
-  const skipLoader = reduced || sessionStorage.getItem('hj-seen') || /noload/.test(location.search);
-  function ready() { document.body.classList.add('ready'); setTimeout(() => loader.remove(), 1000); }
-  if (skipLoader) { loader.remove(); document.body.classList.add('ready'); }
-  else {
-    document.body.style.overflow = 'hidden';
-    const word = $('#ld-word'), num = $('#ld-n');
-    const target = 'memory', alpha = 'abcdefghijklmnopqrstuvwxyz';
-    const t0 = performance.now(), D = 1250;
-    (function tick(now) {
-      const p = clamp((now - t0) / D);
-      num.textContent = String(Math.round(p * 100)).padStart(3, '0');
-      word.textContent = [...target].map((c, i) => (p > (i + 1) / (target.length + 1) ? c : alpha[(Math.random() * 26) | 0])).join('');
-      if (p < 1) requestAnimationFrame(tick);
-      else setTimeout(() => { loader.classList.add('out'); document.body.style.overflow = ''; sessionStorage.setItem('hj-seen', '1'); ready(); }, 220);
-    })(t0);
-  }
-
-  // ------------------------------------------------------------------ cursor and telemetry
-  const cur = $('#cursor');
-  addEventListener('pointermove', e => {
-    cur.style.transform = `translate(${e.clientX}px,${e.clientY}px)`;
-    cur.classList.add('on');
-    cur.classList.toggle('big', !!e.target.closest('.ribbon, .row, a, button'));
-  }, { passive: true });
-  const clock = $('#t-clock'), fpsEl = $('#t-fps');
-  setInterval(() => { clock.textContent = new Date().toLocaleTimeString([], { hour12: false }); }, 1000);
-  clock.textContent = new Date().toLocaleTimeString([], { hour12: false });
-  let frames = 0, last = performance.now();
-  (function f(now) { frames++; if (now - last > 600) { fpsEl.textContent = Math.round(frames * 1000 / (now - last)) + ' fps'; frames = 0; last = now; } requestAnimationFrame(f); })(last);
-
-  // ------------------------------------------------------------------ 01 hero: the scanner
-  const SAMPLE = '{"user":{"id":8841,"name":"ann","tags":["a","b"]},"text":"say \\"hi\\", {not a brace}","retweets":42,"geo":null,"ok":true,"scores":[1.5,2,3]}';
-  const ribbon = $('#ribbon');
-  const info = analyze(SAMPLE);
-  const cells = [...SAMPLE].map((ch, i) => {
-    const c = document.createElement('i');
-    c.textContent = ch;
-    if (info.structural[i]) c.classList.add('s');
-    else if (info.inside[i] && !info.quote[i]) c.classList.add('q');
-    ribbon.appendChild(c);
-    return c;
+  const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+  const onView = (el, fn, threshold = 0.35) => {
+    const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { fn(); io.disconnect(); } }), { threshold });
+    io.observe(el);
+  };
+  const copy = (text, btn) => navigator.clipboard && navigator.clipboard.writeText(text).then(() => {
+    const t = btn.textContent; btn.textContent = 'Copied'; setTimeout(() => (btn.textContent = t), 1300);
   });
-  const N = cells.length;
-  let W = 32, pos = 0, steps = 0, manual = false, hold = 0, timer = 0;
-  const rOff = $('#r-off'), rEx = $('#r-ex'), rSt = $('#r-st');
-  function clearScan() { cells.forEach(c => c.classList.remove('w', 'seen')); pos = 0; steps = 0; show(0, 0); }
-  function show(off, ex) { rOff.textContent = String(off).padStart(4, '0'); rEx.textContent = ex; rSt.textContent = steps; }
-  function paint(a) {
-    cells.forEach(c => c.classList.remove('w'));
-    for (let i = Math.max(0, a); i < Math.min(N, a + W); i++) { cells[i].classList.remove('seen'); cells[i].classList.add('w'); }
-  }
-  function mark(a, b) { for (let i = Math.max(0, a); i < Math.min(N, b); i++) cells[i].classList.add('seen'); }
-  function step() {
-    if (manual) return;
-    if (hold) { if (--hold === 0) clearScan(); return; }
-    mark(pos - W, pos);
-    paint(pos);
-    steps++;
-    show(pos, Math.min(N, pos + W));
-    pos += W;
-    if (pos >= N) { mark(N - W, N); hold = Math.round(1700 / (W === 1 ? 40 : 170)); }
-  }
-  function restart() { clearInterval(timer); clearScan(); hold = 0; timer = setInterval(step, W === 1 ? 40 : 170); }
-  function setMode(simd) {
-    W = simd ? 32 : 1;
-    $('#m-simd').setAttribute('aria-pressed', simd); $('#m-byte').setAttribute('aria-pressed', !simd);
-    restart();
-  }
-  $('#m-simd').addEventListener('click', () => setMode(true));
-  $('#m-byte').addEventListener('click', () => setMode(false));
-  let leave = 0;
-  ribbon.addEventListener('pointermove', e => {
-    const c = e.target.closest('i'); if (!c) return;
-    manual = true; clearTimeout(leave);
-    const idx = cells.indexOf(c), a = clamp(idx - (W >> 1), 0, Math.max(0, N - W));
-    for (let i = a; i < a + W; i++) cells[i] && cells[i].classList.add('seen');
-    paint(a); steps++; show(idx, Math.min(N, a + W));
-  });
-  ribbon.addEventListener('pointerleave', () => { leave = setTimeout(() => { manual = false; restart(); }, 1400); });
-  if (!reduced) restart(); else { cells.forEach(c => c.classList.add('seen')); }
+  document.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', () => copy(b.dataset.copy, b)));
 
-  // ------------------------------------------------------------------ 01 problem: words light up as you scroll
-  const p1 = $('#p1'), keys = (p1.dataset.k || '').split('|');
-  const text = p1.textContent; p1.textContent = '';
-  const words = [];
-  (function build() {
-    let i = 0;
-    while (i < text.length) {
-      const hit = keys.find(k => text.startsWith(k, i));
-      const w = document.createElement('span');
-      w.className = 'w' + (hit ? ' k' : '');
-      if (hit) { w.textContent = hit + ' '; i += hit.length + 1; }
-      else { let j = text.indexOf(' ', i); if (j < 0) j = text.length; w.textContent = text.slice(i, j + 1); i = j + 1; }
-      p1.appendChild(w); words.push(w);
-    }
-  })();
-  function scrollWords() {
-    const r = p1.getBoundingClientRect(), vh = innerHeight;
-    const p = reduced ? 1 : clamp((vh * 0.82 - r.top) / (r.height + vh * 0.2));
-    const n = Math.round(p * words.length);
-    words.forEach((w, i) => w.classList.toggle('on', i < n));
+  // ---------------------------------------------------------------- hero: a stream of JSON lit as it passes the scan line
+  const SPEC = [[90, 209, 255], [124, 242, 176], [255, 211, 107], [255, 138, 92]];
+  const spec = t => { const x = t * 3, i = Math.min(2, Math.floor(x)), f = x - i, a = SPEC[i], b = SPEC[i + 1];
+    return `rgb(${(a[0] + (b[0] - a[0]) * f) | 0},${(a[1] + (b[1] - a[1]) * f) | 0},${(a[2] + (b[2] - a[2]) * f) | 0})`; };
+  const COLS = 64;
+  let stream = '';
+  const names = ['ann', 'bob', 'cleo', 'dev', 'eve'], words = ['say \\"hi\\"', 'fast, really', 'a{b}c', 'ok', 'José'];
+  for (let i = 0; stream.length < COLS * 240; i++)
+    stream += `{"id":${1000 + i * 37},"user":{"name":"${names[i % 5]}","tags":["x","y${i % 9}"]},"text":"${words[i % 5]}","ok":${i % 3 ? 'true' : 'false'},"score":${(i % 17) / 4}},`;
+  const A = analyze(stream);
+  const colour = [...stream].map((c, i) => A.structural[i] ? spec((i % COLS) / (COLS - 1)) : null);
+  const cv = $('#lanes'), ctx = cv.getContext('2d');
+  let W = 0, H = 0, cw = 0, lh = 0, x0 = 0, off = 0, last = 0, running = false;
+  function size() {
+    const dpr = Math.min(2, devicePixelRatio || 1), r = cv.getBoundingClientRect();
+    W = r.width; H = r.height; cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const area = W > 900 ? W * 0.56 : W * 0.96;
+    cw = area / COLS; lh = Math.max(12, cw * 1.55); x0 = W - area - (W > 900 ? W * 0.03 : 0) ;
+    ctx.font = `500 ${Math.max(8, cw * 1.18)}px "JetBrains Mono", monospace`; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
   }
-
-  // ------------------------------------------------------------------ 02 pinned: quote, flip, keep
-  const grid = $('#grid'), input = $('#mask-input');
-  const caps = [
-    ['The input', '64 bytes of JSON, read with one load. No loop over characters.'],
-    ['Compare', 'One instruction compares all 64 bytes against a quote and returns a 64-bit number, one bit per byte. A quote after an odd number of backslashes does not count: that is the orange one.'],
-    ['Flip', 'Each quote flips a switch. A prefix XOR, six shift-and-XOR steps, turns the quote bits into a mask of everything inside a string.'],
-    ['Keep', 'Brackets, colons and commas that are not inside a string are the structure. The bytes inside strings are never looked at one by one.'],
-  ];
-  let inside = [], total = 0;
-  function renderGrid() {
-    const txt = input.value.slice(0, 64), a = analyze(txt);
-    grid.innerHTML = ''; inside = [];
-    for (let b = 0; b < 2; b++) {
-      const from = b * 32, to = Math.min(txt.length, from + 32);
-      if (from >= txt.length) break;
-      const blk = document.createElement('div'); blk.className = 'blk';
-      const rl = document.createElement('div'); rl.className = 'rl'; rl.innerHTML = '<span>text</span><span>quote</span><span>inside</span><span>struct</span>';
-      const rows = document.createElement('div'); rows.className = 'rows'; rows.style.setProperty('--n', 32);
-      const rowCells = [[], [], [], []];
-      for (let r = 0; r < 4; r++) for (let i = from; i < from + 32; i++) {
-        const sp = document.createElement('span'); const has = i < to;
-        if (r === 0) { sp.className = 't' + (has && a.structural[i] ? ' sx' : ''); sp.textContent = has ? (txt[i] === ' ' ? ' ' : txt[i]) : ''; }
-        else {
-          sp.className = 'r ' + 'qis'[r - 1];
-          if (has) {
-            const on = r === 1 ? (a.quote[i] || a.escapedQuote[i]) : r === 2 ? a.inside[i] : a.structural[i];
-            sp.textContent = r === 1 ? (a.quote[i] ? '1' : a.escapedQuote[i] ? 'e' : '·') : (on ? '1' : '·');
-            if (on) sp.dataset.on = '1';
-            if (r === 1 && a.escapedQuote[i]) sp.classList.add('esc');
-            if (r === 3) rowCells[3].push(sp);
-          }
-          if (r === 2) inside.push(sp);
-        }
-        rows.appendChild(sp);
+  function draw(dt) {
+    off += dt * 0.022 * lh;
+    const rows = stream.length / COLS, beam = H * 0.58;
+    ctx.clearRect(0, 0, W, H);
+    const first = Math.floor(off / lh), shift = off - first * lh;
+    for (let r = 0; r * lh - shift < H + lh; r++) {
+      const row = (first + r) % rows, y = r * lh - shift + lh / 2, lit = y < beam;
+      for (let c = 0; c < COLS; c++) {
+        const i = row * COLS + c, ch = stream[i];
+        if (ch === ' ') continue;
+        if (lit && colour[i]) { ctx.fillStyle = colour[i]; ctx.globalAlpha = 0.95; }
+        else if (lit && A.inside[i]) { ctx.fillStyle = '#ffd36b'; ctx.globalAlpha = 0.16; }
+        else { ctx.fillStyle = '#ffffff'; ctx.globalAlpha = lit ? 0.11 : 0.07; }
+        ctx.fillText(ch, x0 + (c + 0.5) * cw, y);
       }
-      blk.appendChild(rl); blk.appendChild(rows); grid.appendChild(blk);
     }
-    total = inside.length;
-    applyPin(true);
+    ctx.globalAlpha = 1;
+    const g = ctx.createLinearGradient(x0, 0, x0 + COLS * cw, 0);
+    SPEC.forEach((s, k) => g.addColorStop(k / 3, `rgba(${s[0]},${s[1]},${s[2]},0.9)`));
+    ctx.fillStyle = g; ctx.fillRect(x0, beam, COLS * cw, 1.5);
+    const glow = ctx.createLinearGradient(0, beam - 40, 0, beam);
+    glow.addColorStop(0, 'rgba(124,242,176,0)'); glow.addColorStop(1, 'rgba(124,242,176,0.07)');
+    ctx.fillStyle = glow; ctx.fillRect(x0, beam - 40, COLS * cw, 40);
   }
-  const pin = $('#simd'), capStep = $('#cap-step'), capP = $('#cap-p');
-  let lastStep = -1;
-  function applyPin(force) {
-    const r = pin.getBoundingClientRect(), span = r.height - innerHeight;
-    const p = clamp(-r.top / span);
-    const stepI = p < 0.14 ? 0 : p < 0.4 ? 1 : p < 0.72 ? 2 : 3;
-    if (stepI !== lastStep || force) {
-      lastStep = stepI;
-      grid.className = 'grid-wrap' + (stepI >= 1 ? ' show-q' : '') + (stepI >= 2 ? ' show-i' : '') + (stepI >= 3 ? ' show-s dim-s' : '');
-      capStep.textContent = `Step ${stepI + 1} of 4 · ${caps[stepI][0]}`;
-      capP.textContent = caps[stepI][1];
-      $$('.r.q', grid).forEach(c => c.classList.toggle('on', !!c.dataset.on));
-      $$('.r.s', grid).forEach(c => c.classList.toggle('on', !!c.dataset.on));
-    }
-    // the flip sweeps left to right through step 3, filling the inside mask
-    const sweep = stepI < 2 ? 0 : stepI > 2 ? 1 : clamp((p - 0.4) / 0.32);
-    const upto = Math.round(sweep * total);
-    inside.forEach((c, i) => c.classList.toggle('on', !!c.dataset.on && i < upto));
-  }
-  input.addEventListener('input', renderGrid);
-  renderGrid();
+  function loop(t) { if (!running) return; draw(Math.min(50, t - (last || t))); last = t; requestAnimationFrame(loop); }
+  size(); draw(0);
+  addEventListener('resize', () => { size(); draw(0); });
+  if (!reduced) new IntersectionObserver(es => es.forEach(e => {
+    running = e.isIntersecting; last = 0; if (running) requestAnimationFrame(loop);
+  })).observe(cv);
 
-  // ------------------------------------------------------------------ 03 race
-  const SIZE_MB = 40.4, SLOW = 350;
-  const engines = [
-    { n: 'yyjson 0.10', gbs: 3.06 }, { n: 'simdjson 3.10', gbs: 4.31 },
-    { n: 'hyperjson · 1 core', gbs: 15.63, hj: 1 }, { n: 'hyperjson · 10 cores', gbs: 67.75, hj: 1 },
-  ];
-  const lanes = $('#lanes');
-  const L = engines.map(e => {
-    const el = document.createElement('div'); el.className = 'lane' + (e.hj ? ' hj' : '');
-    el.innerHTML = `<div class="nm">${e.n}</div><div class="tr"><i></i></div><div class="tm">0.0 ms</div>`;
-    lanes.appendChild(el);
-    return { ms: SIZE_MB / e.gbs, bar: $('i', el), tm: $('.tm', el) };
+  // ---------------------------------------------------------------- 01 masks
+  const inp = $('#mask-input'), mrows = $('#mrows'), mnote = $('#mnote');
+  function masks() {
+    const t = inp.value.slice(0, 64), a = analyze(t);
+    const rows = [['text', i => ({ v: t[i], c: 't' })],
+                  ['quote', i => ({ v: a.quote[i] ? '1' : a.escapedQuote[i] ? 'e' : '·', c: a.quote[i] ? 'q' : a.escapedQuote[i] ? 'e' : '' })],
+                  ['inside', i => ({ v: a.inside[i] ? '1' : '·', c: a.inside[i] ? 'i' : '' })],
+                  ['struct', i => ({ v: a.structural[i] ? '1' : '·', c: a.structural[i] ? 's' : '' })]];
+    let html = '';
+    for (let b = 0; b < Math.max(1, Math.ceil(t.length / 32)); b++)
+      for (const [label, f] of rows) {
+        html += `<div class="mr"><span class="l">${label}</span><div class="cells">`;
+        for (let i = b * 32; i < b * 32 + 32; i++) {
+          if (i >= t.length) { html += '<b></b>'; continue; }
+          const { v, c } = f(i);
+          html += `<b class="${c}">${(v === ' ' ? ' ' : v).replace('&', '&amp;').replace('<', '&lt;')}</b>`;
+        }
+        html += '</div></div>';
+      }
+    mrows.innerHTML = html;
+    const s = a.structural.reduce((x, y) => x + y, 0), ins = a.inside.reduce((x, y) => x + y, 0);
+    mnote.innerHTML = `<b>${s}</b> structural bytes to visit · <b>${ins}</b> bytes inside strings never looked at one by one`;
+  }
+  inp.addEventListener('input', masks); masks();
+
+  // ---------------------------------------------------------------- 02 race (measured speeds, slowed 350x)
+  const MB = 40.4, SLOW = 350;
+  const eng = [['yyjson 0.10', 3.06], ['simdjson 3.10', 4.31], ['hyperjson · 1 core', 15.63, 1], ['hyperjson · 10 cores', 67.75, 1]];
+  const race = $('#race');
+  const L = eng.map(([n, g, hj]) => {
+    const el = document.createElement('div'); el.className = 'race-l' + (hj ? ' hj' : '');
+    el.innerHTML = `<span class="n">${n}</span><span class="tr"><i></i></span><span class="t">0.0 ms</span>`;
+    race.appendChild(el);
+    return { ms: MB / g, bar: $('i', el), t: $('.t', el) };
   });
   let raf = 0;
-  function runRace() {
-    cancelAnimationFrame(raf);
-    const t0 = performance.now();
-    L.forEach(l => { l.bar.style.width = '0'; l.tm.classList.remove('done'); });
+  function run() {
+    cancelAnimationFrame(raf); const t0 = performance.now();
+    L.forEach(l => l.t.classList.remove('done'));
     (function step(now) {
       const real = (now - t0) / SLOW; let live = false;
-      L.forEach(l => {
-        const p = clamp(real / l.ms);
-        l.bar.style.width = p * 100 + '%';
-        l.tm.textContent = Math.min(real, l.ms).toFixed(l.ms < 1 ? 2 : 1) + ' ms';
-        if (p >= 1) l.tm.classList.add('done'); else live = true;
-      });
+      L.forEach(l => { const p = clamp(real / l.ms); l.bar.style.width = p * 100 + '%';
+        l.t.textContent = Math.min(real, l.ms).toFixed(l.ms < 1 ? 2 : 1) + ' ms'; if (p >= 1) l.t.classList.add('done'); else live = true; });
       if (live) raf = requestAnimationFrame(step);
     })(t0);
   }
-  $('#again').addEventListener('click', runRace);
-  let raced = false;
-  new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting && !raced) { raced = true; runRace(); } }), { threshold: 0.4 }).observe($('#lanes'));
+  $('#again').addEventListener('click', run);
+  onView(race, run);
 
-  // ------------------------------------------------------------------ 04 numbers: an index, not a chart
-  // [workload, unit, hyperjson, simdjson, yyjson, group]
-  const DATA = [
-    ['Extract one field · 40 MB · 10 cores', 'GB/s', 67.75, 4.31, 3.06, 'lead'],
-    ['Extract one field · one core', 'GB/s', 15.63, 4.31, 3.06, 'lead'],
-    ['Path query · twitter.json', 'GB/s', 12.16, 6.94, 5.10, 'lead'],
-    ['Visit every value · twitter.json', 'GB/s', 6.93, 4.39, 4.41, 'lead'],
-    ['Visit every value · citm_catalog.json', 'GB/s', 7.58, 4.56, 4.74, 'lead'],
-    ['NDJSON · 1.2 M documents · 10 cores', 'GB/s', 23.09, 4.86, 2.35, 'lead'],
-    ['110-byte messages · parse and walk', 'M msg/s', 14.7, 9.4, 7.9, 'lead'],
-    ['Build a tree · gsoc-2018.json', 'GB/s', 7.91, 5.54, 5.42, 'lead'],
-    ['Build a tree · github_events.json', 'GB/s', 6.17, 4.97, 5.30, 'lead'],
-    ['Build a tree · records.json, tiny values', 'GB/s', 2.22, 2.18, 3.00, 'lose'],
-    ['Write a tree out · citm_catalog.json', 'GB/s', 10.9, 4.6, 18.4, 'lose'],
-    ['Write a tree out · twitter.json', 'GB/s', 8.09, 1.97, 9.45, 'lose'],
-    ['Read into structs · 10 MB of records', 'GB/s', 1.36, null, 2.66, 'lose'],
-    ['Scalar fallback · no SIMD', 'GB/s', 0.9, null, 4.5, 'lose'],
+  // ---------------------------------------------------------------- 03 chunks
+  const ch = $('#chunks');
+  const parity = [0, 1, 1, 0, 1, 0, 0, 1, 1, 0];   // quote-count parity of each chunk (illustrative)
+  let inside = 0;
+  const states = parity.map(p => { const s = inside; inside ^= p; return s; });
+  ch.innerHTML = parity.map(() => '<div class="chunk"><i></i><em>? / ?</em></div>').join('');
+  function cores() {
+    [...ch.children].forEach((c, k) => { c.classList.remove('run', 'fix'); $('em', c).textContent = 'in / out'; void c.offsetWidth;
+      setTimeout(() => c.classList.add('run'), k * 40); });
+    setTimeout(() => [...ch.children].forEach((c, k) => setTimeout(() => { c.classList.add('fix'); $('em', c).textContent = states[k] ? 'starts in' : 'starts out'; }, k * 90)), 1900);
+  }
+  onView(ch, cores);
+  ch.addEventListener('click', cores);
+
+  // ---------------------------------------------------------------- 04 benchmarks
+  const D = [  // [workload, detail, hyperjson, simdjson, yyjson, group]
+    ['Extract a field', '40 MB, all 10 cores', 67.75, 4.31, 3.06, 'lead'],
+    ['Extract a field', '40 MB, one core', 15.63, 4.31, 3.06, 'lead'],
+    ['Path query', 'twitter.json', 12.16, 6.94, 5.10, 'lead'],
+    ['Visit every value', 'twitter.json', 6.93, 4.39, 4.41, 'lead'],
+    ['Visit every value', 'citm_catalog.json', 7.58, 4.56, 4.74, 'lead'],
+    ['NDJSON', '1.2M documents, 10 cores', 23.09, 4.86, 2.35, 'lead'],
+    ['Small messages', '110 bytes, million/s', 14.7, 9.4, 7.9, 'lead'],
+    ['Build a tree', 'gsoc-2018.json', 7.91, 5.54, 5.42, 'lead'],
+    ['Build a tree', 'github_events.json', 6.17, 4.97, 5.30, 'lead'],
+    ['Write a tree', 'twitter.json', 10.93, 2.13, 9.36, 'lead'],
+    ['Write a tree', 'gsoc-2018.json', 14.09, 1.07, 7.02, 'lead'],
+    ['Write a tree', 'update-center.json', 10.37, 1.67, 7.60, 'lead'],
+    ['Build a tree', 'records.json, dense', 2.24, 2.15, 2.98, 'lose'],
+    ['Build a tree', 'tiny_objects.json, dense', 1.81, 1.36, 2.47, 'lose'],
+    ['Write a tree', 'citm_catalog.json', 16.28, 4.64, 17.67, 'lose'],
+    ['Write a tree', 'canada.json, doubles', 1.26, 0.52, 1.64, 'lose'],
+    ['Write a tree', 'mesh.json, doubles', 1.47, 0.54, 2.27, 'lose'],
+    ['Read into structs', '10 MB of records', 2.07, null, 2.65, 'lose'],
+    ['Scalar fallback', 'no SIMD', 0.9, null, 4.5, 'lose'],
   ];
-  const fmt = v => v.toFixed(2);
-  const ratio = d => d[2] / Math.max(d[3] || 0, d[4]);
-  const rx = r => (r >= 10 ? r.toFixed(1) : r.toFixed(2)) + '×';
-  const list = $('#list'), insp = $('#insp');
-  let sel = -1;
-  function inspect(i) {
-    if (sel === i) return; sel = i;
-    const d = DATA[i], r = ratio(d), mx = Math.max(d[2], d[3] || 0, d[4]);
-    $$('.row', list).forEach((b, j) => { if (j !== i) b.removeAttribute('aria-current'); else b.setAttribute('aria-current', 'true'); });
-    const rows = [['hyperjson', d[2], 'hjb'], ['simdjson', d[3], ''], ['yyjson', d[4], '']].filter(x => x[1] != null);
-    insp.innerHTML = `<div class="lab">Nº ${String(i + 1).padStart(2, '0')} · ${d[5] === 'lead' ? 'hyperjson leads' : 'yyjson wins'}</div>
-      <div><div class="ttl">${d[0]}</div><div class="big" style="color:${d[5] === 'lose' ? 'var(--hot)' : 'inherit'}">${r >= 10 ? r.toFixed(1) : r.toFixed(2)}<small>${d[5] === 'lead' ? 'times the best other engine' : 'of yyjson\'s speed'}</small></div></div>
-      <div class="mini">${rows.map(x => `<div class="${x[2]}"><span>${x[0]}</span><span class="t"><i style="width:0"></i></span><b>${fmt(x[1])}</b></div>`).join('')}</div>
-      <div class="lab">${d[1]} · higher is better · Apple M5</div>`;
-    requestAnimationFrame(() => $$('.mini .t i', insp).forEach((el, k) => { el.style.width = (rows[k][1] / mx * 100) + '%'; }));
+  const bench = $('#bench');
+  function show(group) {
+    bench.innerHTML = D.filter(d => d[5] === group).map(d => {
+      const others = [d[3], d[4]].filter(v => v != null), best = Math.max(...others), mx = Math.max(d[2], ...others), r = d[2] / best;
+      const bar = (n, v, c) => v == null ? '' : `<div class="bar ${c}"><span>${n}</span><span class="tk"><i data-w="${(v / mx * 100).toFixed(1)}"></i></span><b>${v.toFixed(2)}</b></div>`;
+      return `<div class="brow"><div class="w">${d[0]}<small>${d[1]}</small></div><div class="bars">${bar('hyperjson', d[2], 'hj')}${bar('simdjson', d[3], '')}${bar('yyjson', d[4], '')}</div><div class="x ${r >= 1 ? 'up' : 'down'}">${r >= 10 ? r.toFixed(1) : r.toFixed(2)}×</div></div>`;
+    }).join('');
+    requestAnimationFrame(() => requestAnimationFrame(() => bench.querySelectorAll('.tk i').forEach(i => (i.style.width = i.dataset.w + '%'))));
   }
-  let group = '';
-  DATA.forEach((d, i) => {
-    if (d[5] !== group) {
-      group = d[5];
-      const g = document.createElement('div'); g.className = 'grp' + (group === 'lose' ? ' lose' : '');
-      g.innerHTML = group === 'lead' ? '<span>Where hyperjson leads</span><span>× best other</span>' : '<span>Where yyjson still wins</span><span>× yyjson</span>';
-      list.appendChild(g);
-    }
-    const b = document.createElement('button'); b.className = 'row' + (d[5] === 'lose' ? ' lose' : ''); b.setAttribute('role', 'listitem');
-    b.innerHTML = `<span class="n">${String(i + 1).padStart(2, '0')}</span><span>${d[0]}</span><span class="v">${fmt(d[2])}</span><span class="x">${rx(ratio(d))}</span>`;
-    b.addEventListener('pointerenter', () => inspect(i)); b.addEventListener('focus', () => inspect(i)); b.addEventListener('click', () => inspect(i));
-    list.appendChild(b);
-  });
-  inspect(0);
+  document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => {
+    document.querySelectorAll('.tabs button').forEach(x => x.setAttribute('aria-selected', x === b)); show(b.dataset.t);
+  }));
+  onView(bench, () => show('lead'), 0.1);
 
-  // ------------------------------------------------------------------ 05 copy
-  $('#copy').addEventListener('click', e => {
-    const t = $('#code pre').textContent;
-    (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => { e.target.textContent = 'Copied'; setTimeout(() => (e.target.textContent = 'Copy'), 1400); }).catch(() => {});
-  });
+  // ---------------------------------------------------------------- 05 code
+  const SNIP = {
+    'Tree': `#include "hyperjson_dom.hpp"
 
-  // ------------------------------------------------------------------ one scroll handler
-  const chapter = $('#chapter'), secs = $$('[data-ch]');
-  let tick = false;
-  function onScroll() {
-    tick = false;
-    scrollWords(); applyPin(false);
-    let name = secs[0].dataset.ch;
-    secs.forEach(s => { if (s.getBoundingClientRect().top < innerHeight * 0.45) name = s.dataset.ch; });
-    if (chapter.textContent !== name) chapter.textContent = name;
-    const under = secs.find(s => { const r = s.getBoundingClientRect(); return r.top <= 30 && r.bottom > 30; });
-    $('.bar').classList.toggle('dark', !!under && under.classList.contains('race'));
+hyperjson::Document doc;
+if (doc.parse(text) == hyperjson::Error::Ok) {
+    auto tweet = doc.root()["statuses"][0];
+    int64_t n = tweet["retweet_count"].as_int64();
+    // back to text; write(&len) skips the std::string copy
+    std::string out = doc.root().to_string();
+}
+// where and why it failed: offset, line, column
+hyperjson::ErrorInfo e = hyperjson::explain(text);`,
+    'Extract': `#include "hyperjson.hpp"
+
+// every value of a key at any depth, in one pass, no tree
+hyperjson::PaddedBuffer buf(text);
+hyperjson::Parser parser;
+uint64_t sum = 0;
+parser.fused_for_each_field(buf, "retweet_count", [&](const char* v) {
+    uint64_t x = 0;
+    hyperjson::detail::parse_u64_fast(v, x);
+    sum += x;
+});`,
+    'Structs': `#include "hyperjson_serde.hpp"
+
+struct User { int64_t id; std::string name; std::optional<std::string> email; };
+HYPERJSON_FIELDS(User, id, name, email)
+
+User u;
+// unknown members are skipped
+hyperjson::from_json(R"({"id":1,"name":"ann","x":[1]})", u);
+std::string s = hyperjson::to_json(u);`,
+    'Edit': `#include "hyperjson_edit.hpp"
+
+// change one value; every other byte of the text stays as it was
+hyperjson::Editor ed;
+ed.open(text);
+ed.replace("/user/name", "\\"new\\"");
+std::string patched;
+ed.apply(patched);`,
+  };
+  const hl = src => src.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/(\/\/[^\n]*)|(R"\(.*?\)")|("(?:[^"\\\n]|\\.)*")|\b(\d+)\b|\b(int64_t|uint64_t|auto|struct|const|char|if|return|for)\b/g,
+      (m, c, r, s, n, k) => c ? `<span class="c">${c}</span>` : (r || s) ? `<span class="s">${m}</span>` : n ? `<span class="n">${n}</span>` : `<span class="k">${k}</span>`);
+  const tabs = $('#ctabs'), pre = $('#cpre');
+  let cur = 'Tree';
+  function code(name) {
+    cur = name; pre.innerHTML = hl(SNIP[name]);
+    tabs.querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', b.textContent === name));
   }
-  addEventListener('scroll', () => { if (!tick) { tick = true; requestAnimationFrame(onScroll); } }, { passive: true });
-  addEventListener('resize', onScroll);
-  onScroll();
+  tabs.innerHTML = Object.keys(SNIP).map(n => `<button role="tab">${n}</button>`).join('');
+  tabs.querySelectorAll('button').forEach(b => b.addEventListener('click', () => code(b.textContent)));
+  $('#ccopy').addEventListener('click', e => copy(SNIP[cur], e.target));
+  code('Tree');
 })();
