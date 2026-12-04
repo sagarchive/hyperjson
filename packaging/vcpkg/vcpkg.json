@@ -1,0 +1,6 @@
+{
+  "name": "hyperjson",
+  "version": "1.0.0",
+  "description": "SIMD JSON for C++20: validation, parsing, tree, writer, editing, streams and struct mapping in headers.",
+  "supports": "!(uwp | arm32)"
+}

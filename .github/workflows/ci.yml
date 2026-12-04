@@ -1,0 +1,129 @@
+# Written but not run: the author's machine is Apple silicon and cannot execute GitHub Actions.
+# Expect to fix small things on the first run.
+name: ci
+on: [push, pull_request]
+
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04,     cxx: g++-13,   name: linux-x86-gcc}
+          - {os: ubuntu-24.04,     cxx: clang++-18, name: linux-x86-clang}
+          - {os: ubuntu-24.04-arm, cxx: g++-13,   name: linux-arm-gcc}
+          - {os: macos-14,         cxx: clang++,  name: macos-arm}
+          - {os: macos-13,         cxx: clang++,  name: macos-x86}
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.name }}
+    env: {CXX: "${{ matrix.cxx }}"}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y g++-13 clang-18 python3; fi
+          grep -m1 -o 'avx512bw\|avx2\|asimd' /proc/cpuinfo 2>/dev/null || sysctl -n machdep.cpu.features 2>/dev/null || true
+          make fetch-real
+      - name: Tests, native instruction set
+        run: make test conformance
+      - name: Tests, scalar fallback
+        run: make test-portable
+      - name: Tests, AVX2 and AVX-512 emulated by SIMDe (correctness only)
+        run: make test-simde-avx2 test-simde-avx512
+      - name: Tests, ASan + UBSan
+        if: matrix.name != 'linux-x86-gcc'
+        run: make test-asan
+      - name: C interface and Python binding
+        run: make test-python
+      - name: Exhaustive checks
+        run: make exhaustive
+
+  x86-tiers:
+    # Runs each x86 tier the runner's CPU supports with real instructions, not emulation.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y clang-18 python3 && make fetch-real
+      - name: SSE4.2, AVX2, AVX-512 (skipped where the CPU lacks them)
+        run: |
+          for t in "sse4.2 -mpclmul sse4_2" "avx2 -mpclmul avx2" "avx512bw -mavx512vl -mavx512vpclmulqdq avx512bw"; do
+            set -- $t; flag=$1; shift; need=${@: -1}
+            if grep -q " $need" /proc/cpuinfo; then
+              echo "::group::-m$flag"; make test-tier ISA_FLAGS="-m$flag ${*:1:$#-1}" || exit 1; echo "::endgroup::"
+            else echo "runner has no $need, skipped"; fi
+          done
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: msvc-avx2,   generator: "Visual Studio 17 2022", extra: "-A x64", march: "/arch:AVX2"}
+          - {name: msvc-sse,    generator: "Visual Studio 17 2022", extra: "-A x64", march: ""}
+          - {name: clang-cl,    generator: "Visual Studio 17 2022", extra: "-A x64 -T ClangCL", march: "-mavx2 -mpclmul"}
+          - {name: msvc-arm64,  generator: "Visual Studio 17 2022", extra: "-A ARM64", march: "", build_only: true}
+    runs-on: windows-2022
+    name: windows-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: choco install make -y
+      - run: make fetch-real
+        shell: bash
+      - run: cmake -S . -B build -G "${{ matrix.generator }}" ${{ matrix.extra }} -DHYPERJSON_BUILD_TESTS=ON "-DHYPERJSON_MARCH=${{ matrix.march }}"
+      - run: cmake --build build --config Release
+      - run: ctest --test-dir build -C Release --output-on-failure
+        if: ${{ !matrix.build_only }}
+
+  big-endian:
+    # s390x under QEMU: exercises the portable byte-order paths. Slow, scalar only.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y python3 && make fetch-real
+      - uses: uraimo/run-on-arch-action@v2
+        with:
+          arch: s390x
+          distro: ubuntu22.04
+          install: apt-get update -q && apt-get install -y -q g++-12 make
+          run: |
+            for t in tests_hyperjson tests_write tests_dom tests_stream tests_serde; do
+              g++-12 -O1 -std=c++20 -DHYPERJSON_FORCE_SCALAR -Ithird_party $t.cpp third_party/yyjson.c -o $t 2>/dev/null || \
+              (gcc -O1 -c third_party/yyjson.c -o yy.o && g++-12 -O1 -std=c++20 -DHYPERJSON_FORCE_SCALAR -Ithird_party $t.cpp yy.o -o $t)
+            done
+            ./tests_hyperjson && ./tests_write && ./tests_dom data && ./tests_stream data third_party/jsontestsuite && ./tests_serde
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y clang-18 python3 && make fetch-real
+      - name: libFuzzer, five minutes, differential against yyjson
+        run: make fuzz FUZZ_CXX=clang++-18 FUZZ_CC=clang-18 FUZZ_SECONDS=300
+      - name: Standalone mutation fuzzers (differential, lenient flags, API)
+        run: make fuzz-standalone FUZZ_ITER=300000
+      - name: Four-parser oracle (hyperjson, yyjson, simdjson, serde_json)
+        run: make fuzz-oracle FUZZ_ITER=300000
+
+  proofs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m venv .venv && .venv/bin/pip install z3-solver && .venv/bin/python -I proofs/prove.py
+
+  coverage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y clang-18 llvm-18 python3 && make fetch-real
+      - run: make coverage CXX=clang++-18 LLVM_BIN=/usr/lib/llvm-18/bin
+
+  bench:
+    # Numbers from a shared runner are noisy; the artifact is for trend lines, not for the README.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y python3 && make fetch-real
+      - run: make bench-all | tee bench.txt
+      - uses: actions/upload-artifact@v4
+        with: {name: bench, path: bench.txt}

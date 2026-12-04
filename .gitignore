@@ -1,0 +1,28 @@
+# Everything at the top level is ignored unless listed here: build outputs and fetched data stay out.
+/*
+!/.github/
+!/.gitignore
+!/CMakeLists.txt
+!/Makefile
+!/README.md
+!/*.hpp
+!/*.cpp
+!/*.c
+!/*.h
+!/*.in
+!/bench/
+!/bench_rs/
+!/bindings/
+!/cmake/
+!/fuzz/
+!/packaging/
+!/proofs/
+!/tools/
+
+# Inside those folders
+target/
+__pycache__/
+*.o
+*.dSYM/
+/fuzz/corpus/
+/proofs/exhaustive

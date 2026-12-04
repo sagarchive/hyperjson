@@ -1,0 +1,1038 @@
+#pragma once
+/**
+ * hyperjson_dom.hpp — an immutable tree (Document / Value) built in one pass by the SAX parser.
+ *
+ * Layout: a tape of 64-bit words, top byte = type, low 56 bits = payload.
+ *   null, true, false, small integers (56 bits), strings        1 word
+ *   int64 beyond 56 bits, uint64, double                        2 words (tag, value)
+ *   array / object      start word (index of its end word), the children, end word (child count)
+ * A string word holds a 20-bit length and a 36-bit offset: into the input for text without
+ * escapes (no copy is made), into a side arena for text that had to be decoded. Longer
+ * strings take a second word. Skipping a container is O(1); an array's size is one read.
+ *
+ * Keys and strings are always the decoded text. Duplicate keys are kept; lookups find the
+ * first. Large objects can get a hash index (Document::build_index) for repeated lookups.
+ */
+#include "hyperjson.hpp"
+#include "hyperjson_write.hpp"
+
+#include <atomic>
+#include <mutex>
+#include <unordered_map>
+
+namespace hyperjson {
+
+enum class Type : uint8_t { Null, Bool, Int64, UInt64, Double, String, Array, Object };
+
+class Document;
+class Value;
+class MutDoc;
+
+namespace detail {
+struct OutBuf;
+template <bool Pretty> Error serialize_tape(const Document& d, size_t root, const WriteOptions& opt, OutBuf& out);
+
+enum : uint8_t {
+    T_NULL = 0, T_FALSE, T_TRUE, T_INT, T_INT64, T_UINT64, T_DOUBLE,
+    T_STR, T_STRD, T_STRL, T_STRDL,
+    T_STRE,  // a string with escapes, not decoded yet: [tag|raw offset][raw length]; decoded on first access
+    T_STRP,  // the same, decoded: [tag|pointer to a block holding {length, bytes}][raw length]
+    T_OBJ, T_OBJ_END, T_ARR, T_ARR_END, T_ROOT, T_ROOT_END
+};
+constexpr uint64_t kPayloadMask = (1ULL << 56) - 1;
+constexpr uint64_t kOffMask = (1ULL << 36) - 1;
+constexpr size_t kLongString = (1u << 20) - 1;  // lengths from here on take a second word
+// Strings whose tape entry takes two words.
+HYPERJSON_INLINE bool wide_tag(uint8_t t) noexcept { return t == T_STRL || t == T_STRDL || t == T_STRE || t == T_STRP; }
+HYPERJSON_INLINE uint8_t tag_of(uint64_t w) noexcept { return static_cast<uint8_t>(w >> 56); }
+HYPERJSON_INLINE uint64_t make_tag(uint8_t t, uint64_t payload) noexcept { return (static_cast<uint64_t>(t) << 56) | payload; }
+
+inline uint64_t hash_bytes(const char* p, size_t n) noexcept {
+    uint64_t h = 0x9E3779B97F4A7C15ULL ^ (n * 0xFF51AFD7ED558CCDULL);
+    while (n >= 8) {
+        h = (h ^ load_le64(p)) * 0xC2B2AE3D27D4EB4FULL;
+        h ^= h >> 29;
+        p += 8;
+        n -= 8;
+    }
+    if (n) {
+        uint64_t t = 0;
+        std::memcpy(&t, p, n);
+        h = (h ^ t) * 0xC2B2AE3D27D4EB4FULL;
+        h ^= h >> 29;
+    }
+    h *= 0x165667B19E3779F9ULL;
+    return h ^ (h >> 32);
+}
+
+
+// "/a/b~1c" -> ["a", "b/c"]. false for a malformed pointer.
+inline bool pointer_tokens(std::string_view ptr, std::vector<std::string>& out) {
+    out.clear();
+    if (ptr.empty()) return true;
+    if (ptr[0] != '/') return false;
+    size_t pos = 0;
+    while (pos < ptr.size()) {
+        ++pos;
+        size_t e = ptr.find('/', pos);
+        if (e == std::string_view::npos) e = ptr.size();
+        std::string tok;
+        for (size_t k = pos; k < e; ++k) {
+            if (ptr[k] == '~') {
+                if (k + 1 >= e || (ptr[k + 1] != '0' && ptr[k + 1] != '1')) return false;
+                tok += ptr[k + 1] == '0' ? '~' : '/';
+                ++k;
+            } else {
+                tok += ptr[k];
+            }
+        }
+        out.push_back(std::move(tok));
+        pos = e;
+    }
+    return true;
+}
+
+inline bool parse_index(const std::string& tok, size_t& idx) {
+    if (tok.empty() || (tok.size() > 1 && tok[0] == '0') || tok.size() > 18) return false;
+    idx = 0;
+    for (char c : tok) { if (c < '0' || c > '9') return false; idx = idx * 10 + static_cast<size_t>(c - '0'); }
+    return true;
+}
+
+}  // namespace detail
+
+// A handle to one value of a Document: valid while the Document lives and is not modified.
+class Value {
+public:
+    Value() noexcept = default;
+
+    bool valid() const noexcept { return doc_ != nullptr; }
+    explicit operator bool() const noexcept { return valid(); }
+    Type type() const noexcept;
+    bool is_null() const noexcept { return valid() && type() == Type::Null; }
+    bool is_bool() const noexcept { return valid() && type() == Type::Bool; }
+    bool is_number() const noexcept { const Type t = type(); return valid() && (t == Type::Int64 || t == Type::UInt64 || t == Type::Double); }
+    bool is_string() const noexcept { return valid() && type() == Type::String; }
+    bool is_array() const noexcept { return valid() && type() == Type::Array; }
+    bool is_object() const noexcept { return valid() && type() == Type::Object; }
+
+    // Scalars. TypeMismatch if the value is of another kind (get_double also accepts integers;
+    // get_int64 / get_uint64 accept an integer that fits).
+    Error get_bool(bool& out) const noexcept;
+    Error get_int64(int64_t& out) const noexcept;
+    Error get_uint64(uint64_t& out) const noexcept;
+    Error get_double(double& out) const noexcept;
+    Error get_string(std::string_view& out) const noexcept;
+    // With a fallback instead of an error.
+    int64_t as_int64(int64_t dflt = 0) const noexcept { int64_t v; return get_int64(v) == Error::Ok ? v : dflt; }
+    double as_double(double dflt = 0) const noexcept { double v; return get_double(v) == Error::Ok ? v : dflt; }
+    bool as_bool(bool dflt = false) const noexcept { bool v; return get_bool(v) == Error::Ok ? v : dflt; }
+    std::string_view as_string(std::string_view dflt = {}) const noexcept { std::string_view v; return get_string(v) == Error::Ok ? v : dflt; }
+
+    // Arrays and objects: number of elements / members (one read).
+    size_t size() const noexcept;
+    // Array element (O(index)), or an invalid Value.
+    Value operator[](size_t index) const noexcept;
+    // Object member by key (the first one if the key repeats), or an invalid Value.
+    Value operator[](std::string_view key) const noexcept;
+    Value operator[](const char* key) const noexcept { return (*this)[std::string_view(key)]; }
+    Value operator[](int index) const noexcept { return index < 0 ? Value() : (*this)[static_cast<size_t>(index)]; }  // so v[0] is unambiguous
+    // RFC 6901 JSON Pointer, e.g. "/statuses/0/user/name". "" is the value itself.
+    Value at_pointer(std::string_view pointer) const noexcept;
+
+    class ArrayRange;
+    class ObjectRange;
+    ArrayRange array() const noexcept;     // for (Value v : value.array())
+    ObjectRange object() const noexcept;   // for (Member m : value.object())  (m.key, m.value)
+
+    // JSON text of this value.
+    std::string to_string(const WriteOptions& opt = {}) const;
+    Error write(Writer& w) const;
+    Error write_to(std::string& out, const WriteOptions& opt = {}) const;  // out is replaced
+
+    size_t tape_index() const noexcept { return i_; }
+
+    // Lower-level access for bindings (the C interface): iterate a container by tape index.
+    static Value from_index(const Document* d, size_t i) noexcept { return Value(d, i); }
+    size_t container_end() const noexcept;                 // tape index of an array's / object's end word
+    size_t next_index() const noexcept;                    // the first word after this value
+    std::string_view as_string_at_key() const noexcept;    // this tape word read as a string (an object member's key)
+    size_t after_key() const noexcept;                     // the member's value index, when this word is a key
+    const Document* document() const noexcept { return doc_; }
+
+    bool operator==(const Value& o) const noexcept { return doc_ == o.doc_ && i_ == o.i_; }
+
+private:
+    friend class Document;
+    friend struct ValueAccess;
+    Value(const Document* d, size_t i) noexcept : doc_(d), i_(i) {}
+    const Document* doc_ = nullptr;
+    size_t i_ = 0;
+};
+
+struct Member {
+    std::string_view key;
+    Value value;
+};
+
+class Document {
+public:
+    Document() = default;
+    ~Document() { std::free(tape_); }
+    Document(const Document&) = delete;
+    Document& operator=(const Document&) = delete;
+    Document(Document&& o) noexcept { take(o); }
+    Document& operator=(Document&& o) noexcept {
+        if (this != &o) { std::free(tape_); take(o); }
+        return *this;
+    }
+
+    // Parses json (copied into a buffer the Document owns). On failure the Document is empty.
+    Error parse(std::string_view json, const Options& opt = {}) {
+        if (opt.allow_comments) {  // the tree keeps the text, so keep it without the comments
+            std::string stripped;
+            if (Error e = detail::strip_comments(json.data(), json.size(), stripped); e != Error::Ok) return e;
+            owned_.assign(stripped.data(), stripped.size());
+        } else {
+            owned_.assign(json.data(), json.size());
+        }
+        return build(owned_.data(), owned_.size(), opt);
+    }
+    // Parses a buffer the Document takes over (no copy).
+    Error parse(PaddedBuffer&& buf, const Options& opt = {}) {
+        owned_ = std::move(buf);
+        if (opt.allow_comments) {
+            std::string stripped;
+            if (Error e = detail::strip_comments(owned_.data(), owned_.size(), stripped); e != Error::Ok) return e;
+            owned_.assign(stripped.data(), stripped.size());
+        }
+        return build(owned_.data(), owned_.size(), opt);
+    }
+    // Parses a buffer the caller keeps alive for as long as the Document is used (no copy).
+    Error parse_borrowed(const PaddedBuffer& buf, const Options& opt = {}) { owned_ = PaddedBuffer(); return build(buf.data(), buf.size(), opt); }
+    Error parse_file(const char* path, const Options& opt = {}) {
+        if (!owned_.read_file(path)) return Error::UnexpectedEnd;
+        return build(owned_.data(), owned_.size(), opt);
+    }
+
+    bool empty() const noexcept { return tape_n_ == 0; }
+    Value root() const noexcept { return tape_n_ ? Value(this, 1) : Value(); }
+    // Bytes held: the tape, the decoded-string arena, the index, and the input if owned.
+    size_t memory_usage() const noexcept {
+        return tape_n_ * 8 + arena_.capacity() + (lazy_ ? lazy_->bytes : 0) + pool_.capacity() * 8 + objs_.capacity() * 16 + owned_.cap;
+    }
+    size_t tape_words() const noexcept { return tape_n_; }
+
+    // Hash tables for objects with at least min_keys members, so lookups by key are O(1).
+    void build_index(size_t min_keys = 16);
+
+    std::string to_string(const WriteOptions& opt = {}) const { return root().to_string(opt); }
+
+private:
+    friend class Value;
+    friend class MutDoc;
+    template <bool> friend struct TapeBuilder;
+    template <bool Checked> Error build_tape(const char* data, size_t len, const Options& opt);
+    template <bool P> friend Error detail::serialize_tape(const Document&, size_t, const WriteOptions&, detail::OutBuf&);
+
+    void take(Document& o) noexcept {
+        owned_ = std::move(o.owned_);
+        base_ = owned_.ptr ? owned_.data() : o.base_;
+        tape_ = o.tape_; tape_n_ = o.tape_n_;
+        arena_ = std::move(o.arena_);
+        lazy_ = std::move(o.lazy_);
+        has_lazy_ = o.has_lazy_;
+        pool_ = std::move(o.pool_); objs_ = std::move(o.objs_);
+        input_len_ = o.input_len_;
+        o.tape_ = nullptr; o.tape_n_ = 0; o.base_ = nullptr;
+    }
+    Error build(const char* data, size_t len, const Options& opt);
+
+    // Reads of a tape word. Only the words of lazily decoded strings are ever written after the
+    // parse, so those reads are atomic (relaxed loads cost nothing).
+    static HYPERJSON_INLINE uint64_t ld(const uint64_t* p) noexcept { return std::atomic_ref<uint64_t>(*const_cast<uint64_t*>(p)).load(std::memory_order_relaxed); }
+    HYPERJSON_INLINE uint64_t word(size_t i) const noexcept { return ld(tape_ + i); }
+    // First word after the value starting at tape index i.
+    HYPERJSON_INLINE size_t next(size_t i) const noexcept {
+        const uint64_t w = word(i);
+        switch (detail::tag_of(w)) {
+            case detail::T_OBJ: case detail::T_ARR: return (w & detail::kPayloadMask) + 1;
+            case detail::T_INT64: case detail::T_UINT64: case detail::T_DOUBLE: case detail::T_STRL: case detail::T_STRDL: case detail::T_STRE: case detail::T_STRP: return i + 2;
+            default: return i + 1;
+        }
+    }
+    std::string_view string_at(size_t i) const noexcept {
+        const uint64_t w = word(i);
+        const uint8_t t = detail::tag_of(w);
+        const size_t off = static_cast<size_t>(w & detail::kOffMask);
+        switch (t) {
+            case detail::T_STR: return std::string_view(base_ + off, static_cast<size_t>((w >> 36) & 0xFFFFF));
+            case detail::T_STRD: return std::string_view(arena_.data() + off, static_cast<size_t>((w >> 36) & 0xFFFFF));
+            case detail::T_STRL: return std::string_view(base_ + (w & detail::kPayloadMask), static_cast<size_t>(tape_[i + 1]));
+            case detail::T_STRP: {
+                // an acquire load pairs with the release store in decode_lazy, which published the block
+                const uint64_t pw = std::atomic_ref<uint64_t>(const_cast<uint64_t&>(tape_[i])).load(std::memory_order_acquire);
+                const char* b = reinterpret_cast<const char*>(static_cast<uintptr_t>(pw & detail::kPayloadMask));
+                uint64_t n;
+                std::memcpy(&n, b, 8);
+                return std::string_view(b + 8, static_cast<size_t>(n));
+            }
+            case detail::T_STRE: return decode_lazy(i);
+            default: return std::string_view(arena_.data() + (w & detail::kPayloadMask), static_cast<size_t>(tape_[i + 1]));
+        }
+    }
+    size_t find_member(size_t obj, std::string_view key) const noexcept;  // index of the value, or SIZE_MAX
+
+    PaddedBuffer owned_;
+    const char* base_ = nullptr;   // raw string offsets are relative to this
+    size_t input_len_ = 0;
+    uint64_t* tape_ = nullptr;
+    size_t tape_n_ = 0;
+    // Decodes the escaped string at tape index i on first use, under a lock, and publishes it by
+    // rewriting the tape word (a release store); later reads take the lock-free path above.
+    HYPERJSON_NOINLINE std::string_view decode_lazy(size_t i) const noexcept {
+        std::lock_guard<std::mutex> lk(lazy_->mu);
+        const uint64_t w = ld(tape_ + i);
+        if (detail::tag_of(w) == detail::T_STRP) return string_at(i);
+        const std::string_view raw(base_ + (w & detail::kPayloadMask), static_cast<size_t>(tape_[i + 1]));
+        char* block = static_cast<char*>(std::malloc(raw.size() + 8 + 32));
+        if (!block) return {};  // out of memory: an empty string rather than a crash in a noexcept getter
+        const uint64_t n = unescape(raw, block + 8);
+        std::memcpy(block, &n, 8);
+        lazy_->blocks.push_back(block);
+        lazy_->bytes += raw.size() + 40;
+        std::atomic_ref<uint64_t>(const_cast<uint64_t&>(tape_[i])).store(detail::make_tag(detail::T_STRP, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(block))), std::memory_order_release);
+        return std::string_view(block + 8, static_cast<size_t>(n));
+    }
+    struct Lazy {
+        std::mutex mu;
+        std::vector<char*> blocks;
+        size_t bytes = 0;
+        ~Lazy() { for (char* b : blocks) std::free(b); }
+    };
+    mutable std::unique_ptr<Lazy> lazy_;
+    bool has_lazy_ = false;        // the parse left escaped strings undecoded
+    std::string arena_;            // decoded keys
+    std::vector<uint64_t> pool_;   // hash tables, see build_index
+    std::vector<std::pair<uint64_t, uint64_t>> objs_;  // (object tape index, offset in pool_), sorted
+};
+
+// ---------------------------------------------------------------------------------------
+// Building the tape: a SAX visitor that appends words.
+// ---------------------------------------------------------------------------------------
+#ifndef HYPERJSON_DOM_UNCHECKED_MAX
+#define HYPERJSON_DOM_UNCHECKED_MAX (size_t(32) << 20)
+#endif
+
+// Checked = false sizes the tape for the worst case up front, so no store needs a capacity check:
+// every tape word is paid for by at least one input byte (a two-word entry, such as a double, takes
+// at least two bytes), so input_len + 2 words always suffice, and so does one frame per input byte
+// for the container stack. That is 8 bytes of address space per input byte, of which only the part
+// the tape fills is ever touched. Larger inputs use Checked = true, which grows the tape as it goes.
+template <bool Checked>
+struct TapeBuilder {
+    Document& doc;
+    const char* base;
+    uint64_t* t;       // the tape
+    uint64_t* w;       // next word to write
+    uint64_t* wend;    // end of the allocation
+    size_t cnt = 0;    // children seen so far in the open container (keys and values; halved for objects)
+    struct Frame { uint64_t* start; size_t cnt; };
+    Frame* st;
+    Frame* sp;
+    Frame* st_end;
+    Error err = Error::Ok;
+
+    TapeBuilder(Document& d, const char* b, size_t input_len, size_t max_depth) : doc(d), base(b) {
+        const size_t cap = Checked ? input_len / 8 + 64 : input_len + 64;
+        const size_t frames = Checked ? 64 : (max_depth < input_len ? max_depth : input_len) + 4;
+        t = static_cast<uint64_t*>(std::malloc(cap * sizeof(uint64_t)));
+        st = static_cast<Frame*>(std::malloc(frames * sizeof(Frame)));
+        if (!t || !st) { err = Error::OutOfMemory; w = wend = t; sp = st_end = st; return; }
+        w = t;
+        wend = t + cap;
+        sp = st;
+        st_end = st + frames;
+        *w++ = detail::make_tag(detail::T_ROOT, 0);
+    }
+    ~TapeBuilder() { std::free(st); std::free(t); }
+    TapeBuilder(const TapeBuilder&) = delete;
+    TapeBuilder& operator=(const TapeBuilder&) = delete;
+
+    // Room for k more words. Once an allocation has failed every call returns false.
+    HYPERJSON_INLINE bool ensure(size_t k) {
+        if constexpr (Checked) {
+            if (HYPERJSON_UNLIKELY(static_cast<size_t>(wend - w) < k)) return grow(k);
+        } else {
+            (void)k;
+        }
+        return true;
+    }
+    // Takes and returns plain values, so the builder's fields can stay in registers.
+    HYPERJSON_NOINLINE bool grow(size_t k) {
+        if (err != Error::Ok) return false;
+        const size_t n = static_cast<size_t>(w - t), cap = static_cast<size_t>(wend - t);
+        size_t ncap = cap * 2;
+        while (ncap < n + k) ncap *= 2;
+        auto* nt = static_cast<uint64_t*>(std::realloc(t, ncap * sizeof(uint64_t)));
+        if (!nt) { fail(); return false; }
+        for (Frame* f = st; f < sp; ++f) f->start = nt + (f->start - t);  // the open containers' start words moved
+        t = nt;
+        w = nt + n;
+        wend = nt + ncap;
+        return true;
+    }
+    void fail() { err = Error::OutOfMemory; w = wend = t; }
+
+    HYPERJSON_INLINE void open(uint8_t type) {
+        if (HYPERJSON_UNLIKELY(!ensure(1))) return;
+        if constexpr (Checked) { if (HYPERJSON_UNLIKELY(sp == st_end) && !grow_stack()) return; }
+        ++cnt;
+        *sp++ = {w, cnt};   // the parent's count includes this child; the child starts at 0
+        cnt = 0;
+        *w++ = detail::make_tag(type, 0);
+    }
+    HYPERJSON_NOINLINE bool grow_stack() {
+        const size_t n = static_cast<size_t>(sp - st), cap = static_cast<size_t>(st_end - st);
+        auto* ns = static_cast<Frame*>(std::realloc(st, cap * 2 * sizeof(Frame)));
+        if (!ns) { fail(); return false; }
+        st = ns;
+        sp = ns + n;
+        st_end = ns + cap * 2;
+        return true;
+    }
+    HYPERJSON_INLINE void close(uint8_t end_type, bool object) {
+        if (HYPERJSON_UNLIKELY(!ensure(1))) return;
+        const Frame f = *--sp;
+        *f.start |= static_cast<uint64_t>(w - t);
+        *w++ = detail::make_tag(end_type, object ? cnt >> 1 : cnt);
+        cnt = f.cnt;
+    }
+
+    HYPERJSON_INLINE void on_object_begin() { open(detail::T_OBJ); }
+    HYPERJSON_INLINE void on_object_end() { close(detail::T_OBJ_END, true); }
+    HYPERJSON_INLINE void on_array_begin() { open(detail::T_ARR); }
+    HYPERJSON_INLINE void on_array_end() { close(detail::T_ARR_END, false); }
+
+    HYPERJSON_INLINE void put_string(std::string_view sv, bool escaped) {
+        if (!escaped) {
+            const size_t off = static_cast<size_t>(sv.data() - base);
+            if (HYPERJSON_UNLIKELY(off > detail::kOffMask)) { fail(); return; }  // inputs beyond 64 GiB
+            if (HYPERJSON_LIKELY(sv.size() < detail::kLongString)) {
+                if (HYPERJSON_UNLIKELY(!ensure(1))) return;
+                ++cnt;
+                *w++ = detail::make_tag(detail::T_STR, (static_cast<uint64_t>(sv.size()) << 36) | off);
+            } else {
+                if (!ensure(2)) return;
+                ++cnt;
+                *w++ = detail::make_tag(detail::T_STRL, off);
+                *w++ = sv.size();
+            }
+            return;
+        }
+        put_decoded(sv);
+    }
+    HYPERJSON_NOINLINE void put_decoded(std::string_view sv) {  // rare: text with escapes
+        std::string& a = doc.arena_;
+        const size_t off = a.size();
+        a.resize(off + sv.size());
+        const size_t m = unescape(sv, a.data() + off);
+        a.resize(off + m);
+        if (m < detail::kLongString) {
+            if (!ensure(1)) return;
+            ++cnt;
+            *w++ = detail::make_tag(detail::T_STRD, (static_cast<uint64_t>(m) << 36) | (off & detail::kOffMask));
+        } else {
+            if (!ensure(2)) return;
+            ++cnt;
+            *w++ = detail::make_tag(detail::T_STRDL, off);
+            *w++ = m;
+        }
+    }
+    HYPERJSON_INLINE void on_key(std::string_view k, bool esc) { put_string(k, esc); }
+    HYPERJSON_INLINE void on_string(std::string_view v, bool esc) {
+        if (HYPERJSON_LIKELY(!esc)) { put_string(v, false); return; }
+        put_lazy(v);
+    }
+    // A string with escapes is left as it is in the text and decoded when first read.
+    HYPERJSON_INLINE void put_lazy(std::string_view sv) {
+        const size_t off = static_cast<size_t>(sv.data() - base);
+        if (off > detail::kPayloadMask || !ensure(2)) { fail(); return; }
+        ++cnt;
+        doc.has_lazy_ = true;
+        *w++ = detail::make_tag(detail::T_STRE, off);
+        *w++ = sv.size();
+    }
+
+    HYPERJSON_INLINE void on_int64(int64_t v, const char*) {
+        if (HYPERJSON_LIKELY(static_cast<uint64_t>(v) + (1ULL << 55) < (1ULL << 56))) {
+            if (HYPERJSON_UNLIKELY(!ensure(1))) return;
+            ++cnt;
+            *w++ = detail::make_tag(detail::T_INT, static_cast<uint64_t>(v) & detail::kPayloadMask);
+        } else {
+            if (!ensure(2)) return;
+            ++cnt;
+            *w++ = detail::make_tag(detail::T_INT64, 0);
+            *w++ = static_cast<uint64_t>(v);
+        }
+    }
+    HYPERJSON_INLINE void on_uint64(uint64_t v, const char*) { if (!ensure(2)) return; ++cnt; *w++ = detail::make_tag(detail::T_UINT64, 0); *w++ = v; }
+    HYPERJSON_INLINE void on_double(double v, const char* raw) {
+        if (!ensure(2)) return;
+        ++cnt;
+        // the payload remembers where the number's text started, for WriteOptions::original_numbers
+        *w++ = detail::make_tag(detail::T_DOUBLE, static_cast<uint64_t>(raw - base) & detail::kOffMask);
+        std::memcpy(w++, &v, 8);
+    }
+    HYPERJSON_INLINE void on_bool(bool v) { if (!ensure(1)) return; ++cnt; *w++ = detail::make_tag(v ? detail::T_TRUE : detail::T_FALSE, 0); }
+    HYPERJSON_INLINE void on_null() { if (!ensure(1)) return; ++cnt; *w++ = detail::make_tag(detail::T_NULL, 0); }
+};
+
+template <bool Checked>
+inline Error Document::build_tape(const char* data, size_t len, const Options& opt) {
+    TapeBuilder<Checked> b(*this, data, len, opt.max_depth);
+    if (b.err != Error::Ok) return b.err;
+    Error e = detail::sax_run(data, len, b, opt);  // data is padded: a PaddedBuffer
+    if (e == Error::Ok && b.err != Error::Ok) e = b.err;
+    if (e != Error::Ok) return e;
+    if (!b.ensure(1)) return Error::OutOfMemory;
+    *b.w++ = detail::make_tag(detail::T_ROOT_END, 0);
+    b.t[0] |= static_cast<uint64_t>(b.w - b.t) - 1;
+    tape_ = b.t;
+    tape_n_ = static_cast<size_t>(b.w - b.t);
+    b.t = nullptr;
+    return Error::Ok;
+}
+
+inline Error Document::build(const char* data, size_t len, const Options& opt) {
+    std::free(tape_);
+    tape_ = nullptr;
+    tape_n_ = 0;
+    arena_.clear();
+    lazy_.reset();
+    has_lazy_ = false;
+    pool_.clear();
+    objs_.clear();
+    base_ = data;
+    input_len_ = len;
+    constexpr size_t kUncheckedMax = HYPERJSON_DOM_UNCHECKED_MAX;  // beyond this the tape grows as it is written
+    const Error e = len <= kUncheckedMax ? build_tape<false>(data, len, opt) : build_tape<true>(data, len, opt);
+    if (e != Error::Ok) return e;
+    if (has_lazy_) lazy_ = std::make_unique<Lazy>();
+    arena_.append(32, '\0');  // slack so string copies may read a few bytes past a string's end
+    return Error::Ok;
+}
+
+// ---------------------------------------------------------------------------------------
+// Value
+// ---------------------------------------------------------------------------------------
+inline Type Value::type() const noexcept {
+    switch (detail::tag_of(doc_->word(i_))) {
+        case detail::T_NULL: return Type::Null;
+        case detail::T_FALSE: case detail::T_TRUE: return Type::Bool;
+        case detail::T_INT: case detail::T_INT64: return Type::Int64;
+        case detail::T_UINT64: return Type::UInt64;
+        case detail::T_DOUBLE: return Type::Double;
+        case detail::T_STR: case detail::T_STRD: case detail::T_STRL: case detail::T_STRDL: case detail::T_STRE: case detail::T_STRP: return Type::String;
+        case detail::T_ARR: return Type::Array;
+        default: return Type::Object;
+    }
+}
+
+inline Error Value::get_bool(bool& out) const noexcept {
+    if (!valid()) return Error::TypeMismatch;
+    const uint8_t t = detail::tag_of(doc_->word(i_));
+    if (t != detail::T_TRUE && t != detail::T_FALSE) return Error::TypeMismatch;
+    out = t == detail::T_TRUE;
+    return Error::Ok;
+}
+
+inline Error Value::get_int64(int64_t& out) const noexcept {
+    if (!valid()) return Error::TypeMismatch;
+    const uint64_t w = doc_->word(i_);
+    switch (detail::tag_of(w)) {
+        case detail::T_INT: out = static_cast<int64_t>(w << 8) >> 8; return Error::Ok;  // sign-extend 56 bits
+        case detail::T_INT64: out = static_cast<int64_t>(doc_->word(i_ + 1)); return Error::Ok;
+        case detail::T_UINT64: return Error::NumberOverflow;                             // always > INT64_MAX
+        default: return Error::TypeMismatch;
+    }
+}
+
+inline Error Value::get_uint64(uint64_t& out) const noexcept {
+    if (!valid()) return Error::TypeMismatch;
+    const uint64_t w = doc_->word(i_);
+    switch (detail::tag_of(w)) {
+        case detail::T_INT: { const int64_t v = static_cast<int64_t>(w << 8) >> 8; if (v < 0) return Error::NumberOverflow; out = static_cast<uint64_t>(v); return Error::Ok; }
+        case detail::T_INT64: { const int64_t v = static_cast<int64_t>(doc_->word(i_ + 1)); if (v < 0) return Error::NumberOverflow; out = static_cast<uint64_t>(v); return Error::Ok; }
+        case detail::T_UINT64: out = doc_->word(i_ + 1); return Error::Ok;
+        default: return Error::TypeMismatch;
+    }
+}
+
+inline Error Value::get_double(double& out) const noexcept {
+    if (!valid()) return Error::TypeMismatch;
+    const uint64_t w = doc_->word(i_);
+    switch (detail::tag_of(w)) {
+        case detail::T_INT: out = static_cast<double>(static_cast<int64_t>(w << 8) >> 8); return Error::Ok;
+        case detail::T_INT64: out = static_cast<double>(static_cast<int64_t>(doc_->word(i_ + 1))); return Error::Ok;
+        case detail::T_UINT64: out = static_cast<double>(doc_->word(i_ + 1)); return Error::Ok;
+        case detail::T_DOUBLE: { const uint64_t b = doc_->word(i_ + 1); std::memcpy(&out, &b, 8); return Error::Ok; }
+        default: return Error::TypeMismatch;
+    }
+}
+
+inline Error Value::get_string(std::string_view& out) const noexcept {
+    if (!valid()) return Error::TypeMismatch;
+    switch (detail::tag_of(doc_->word(i_))) {
+        case detail::T_STR: case detail::T_STRD: case detail::T_STRL: case detail::T_STRDL: case detail::T_STRE: case detail::T_STRP: out = doc_->string_at(i_); return Error::Ok;
+        default: return Error::TypeMismatch;
+    }
+}
+
+inline size_t Value::container_end() const noexcept { return static_cast<size_t>(doc_->word(i_) & detail::kPayloadMask); }
+inline size_t Value::next_index() const noexcept { return doc_->next(i_); }
+inline std::string_view Value::as_string_at_key() const noexcept { return doc_->string_at(i_); }
+inline size_t Value::after_key() const noexcept {
+    const uint8_t t = detail::tag_of(doc_->word(i_));
+    return i_ + (detail::wide_tag(t) ? 2 : 1);
+}
+
+inline size_t Value::size() const noexcept {
+    if (!valid()) return 0;
+    const uint64_t w = doc_->word(i_);
+    const uint8_t t = detail::tag_of(w);
+    if (t != detail::T_ARR && t != detail::T_OBJ) return 0;
+    return static_cast<size_t>(doc_->word(static_cast<size_t>(w & detail::kPayloadMask)) & detail::kPayloadMask);
+}
+
+inline Value Value::operator[](size_t index) const noexcept {
+    if (!is_array()) return {};
+    size_t j = i_ + 1;
+    for (size_t k = 0; detail::tag_of(doc_->word(j)) != detail::T_ARR_END; ++k, j = doc_->next(j)) {
+        if (k == index) return Value(doc_, j);
+    }
+    return {};
+}
+
+inline Value Value::operator[](std::string_view key) const noexcept {
+    if (!is_object()) return {};
+    const size_t j = doc_->find_member(i_, key);
+    return j == SIZE_MAX ? Value() : Value(doc_, j);
+}
+
+class Value::ArrayRange {
+public:
+    class iterator {
+    public:
+        Value operator*() const noexcept { return Value(doc_, j_); }
+        iterator& operator++() noexcept { j_ = doc_->next(j_); return *this; }
+        bool operator!=(const iterator& o) const noexcept { return j_ != o.j_; }
+        bool operator==(const iterator& o) const noexcept { return j_ == o.j_; }
+    private:
+        friend class ArrayRange;
+        iterator(const Document* d, size_t j) noexcept : doc_(d), j_(j) {}
+        const Document* doc_;
+        size_t j_;
+    };
+    iterator begin() const noexcept { return iterator(doc_, first_); }
+    iterator end() const noexcept { return iterator(doc_, last_); }
+    size_t size() const noexcept { return count_; }
+private:
+    friend class Value;
+    ArrayRange(const Document* d, size_t first, size_t last, size_t count) noexcept : doc_(d), first_(first), last_(last), count_(count) {}
+    const Document* doc_;
+    size_t first_, last_, count_;
+};
+
+class Value::ObjectRange {
+public:
+    class iterator {
+    public:
+        Member operator*() const noexcept { return Member{doc_->string_at(j_), Value(doc_, j_ + 1)}; }
+        iterator& operator++() noexcept { j_ = doc_->next(j_ + 1); return *this; }
+        bool operator!=(const iterator& o) const noexcept { return j_ != o.j_; }
+        bool operator==(const iterator& o) const noexcept { return j_ == o.j_; }
+    private:
+        friend class ObjectRange;
+        iterator(const Document* d, size_t j) noexcept : doc_(d), j_(j) {}
+        const Document* doc_;
+        size_t j_;
+    };
+    iterator begin() const noexcept { return iterator(doc_, first_); }
+    iterator end() const noexcept { return iterator(doc_, last_); }
+    size_t size() const noexcept { return count_; }
+private:
+    friend class Value;
+    ObjectRange(const Document* d, size_t first, size_t last, size_t count) noexcept : doc_(d), first_(first), last_(last), count_(count) {}
+    const Document* doc_;
+    size_t first_, last_, count_;
+};
+
+inline Value::ArrayRange Value::array() const noexcept {
+    if (!is_array()) return ArrayRange(doc_, 0, 0, 0);
+    const size_t end = static_cast<size_t>(doc_->word(i_) & detail::kPayloadMask);
+    return ArrayRange(doc_, i_ + 1, end, size());
+}
+inline Value::ObjectRange Value::object() const noexcept {
+    if (!is_object()) return ObjectRange(doc_, 0, 0, 0);
+    const size_t end = static_cast<size_t>(doc_->word(i_) & detail::kPayloadMask);
+    return ObjectRange(doc_, i_ + 1, end, size());
+}
+
+// ---------------------------------------------------------------------------------------
+// Lookup by key, with an optional hash index for big objects.
+// ---------------------------------------------------------------------------------------
+inline size_t Document::find_member(size_t obj, std::string_view key) const noexcept {
+    auto key_words = [&](size_t j) -> size_t {
+        const uint8_t t = detail::tag_of(word(j));
+        return detail::wide_tag(t) ? 2 : 1;
+    };
+    if (!objs_.empty()) {
+        auto it = std::lower_bound(objs_.begin(), objs_.end(), obj, [](const std::pair<uint64_t, uint64_t>& a, size_t v) { return a.first < v; });
+        if (it != objs_.end() && it->first == obj) {
+            const uint64_t* table = pool_.data() + it->second;
+            const size_t mask = static_cast<size_t>(table[0]);
+            const uint64_t h = detail::hash_bytes(key.data(), key.size());
+            const uint64_t tag16 = (h >> 48) | 1;  // never 0, so an empty slot differs
+            for (size_t s = static_cast<size_t>(h) & mask;; s = (s + 1) & mask) {
+                const uint64_t slot = table[1 + s];
+                if (slot == 0) return SIZE_MAX;
+                if ((slot >> 48) == tag16) {
+                    const size_t kj = static_cast<size_t>(slot & ((1ULL << 48) - 1)) - 1;  // the key's tape index
+                    if (string_at(kj) == key) return kj + key_words(kj);
+                }
+            }
+        }
+    }
+    const size_t end = static_cast<size_t>(tape_[obj] & detail::kPayloadMask);
+    for (size_t j = obj + 1; j < end;) {
+        const size_t v = j + key_words(j);
+        if (string_at(j) == key) return v;
+        j = next(v);
+    }
+    return SIZE_MAX;
+}
+
+inline void Document::build_index(size_t min_keys) {
+    pool_.clear();
+    objs_.clear();
+    for (size_t i = 1; i + 1 < tape_n_;) {
+        const uint8_t t = detail::tag_of(word(i));
+        if (t != detail::T_OBJ) { i = (t == detail::T_ARR) ? i + 1 : next(i); continue; }
+        const size_t end = static_cast<size_t>(tape_[i] & detail::kPayloadMask);
+        const size_t count = static_cast<size_t>(tape_[end] & detail::kPayloadMask);
+        if (count >= min_keys) {
+            size_t cap = 4;
+            while (cap < count * 2) cap *= 2;
+            const size_t base = pool_.size();
+            pool_.resize(base + 1 + cap, 0);
+            pool_[base] = cap - 1;
+            uint64_t* table = pool_.data() + base;
+            for (size_t j = i + 1; j < end;) {
+                const std::string_view k = string_at(j);
+                const uint8_t kt = detail::tag_of(word(j));
+                const size_t val = j + (detail::wide_tag(kt) ? 2 : 1);
+                const uint64_t h = detail::hash_bytes(k.data(), k.size());
+                const uint64_t tag16 = (h >> 48) | 1;
+                bool dup = false;
+                size_t s = static_cast<size_t>(h) & (cap - 1);
+                for (; table[1 + s] != 0; s = (s + 1) & (cap - 1)) {
+                    const uint64_t slot = table[1 + s];
+                    if ((slot >> 48) == tag16 && string_at(static_cast<size_t>(slot & ((1ULL << 48) - 1)) - 1) == k) { dup = true; break; }
+                }
+                if (!dup) table[1 + s] = (tag16 << 48) | (static_cast<uint64_t>(j) + 1);  // the first of repeated keys wins
+                j = next(val);
+            }
+            objs_.emplace_back(i, base);
+        }
+        ++i;  // keep walking inside the object: nested objects are indexed too
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// JSON Pointer (RFC 6901)
+// ---------------------------------------------------------------------------------------
+inline Value Value::at_pointer(std::string_view ptr) const noexcept {
+    Value cur = *this;
+    if (!cur.valid()) return {};
+    if (ptr.empty()) return cur;
+    if (ptr[0] != '/') return {};
+    std::string tok;
+    size_t pos = 0;
+    while (pos < ptr.size()) {
+        ++pos;  // skip '/'
+        size_t e = ptr.find('/', pos);
+        if (e == std::string_view::npos) e = ptr.size();
+        tok.clear();
+        for (size_t k = pos; k < e; ++k) {
+            if (ptr[k] == '~' && k + 1 < e && (ptr[k + 1] == '0' || ptr[k + 1] == '1')) { tok += ptr[k + 1] == '0' ? '~' : '/'; ++k; }
+            else if (ptr[k] == '~') return {};
+            else tok += ptr[k];
+        }
+        pos = e;
+        if (cur.is_object()) {
+            cur = cur[std::string_view(tok)];
+        } else if (cur.is_array()) {
+            if (tok.empty() || (tok.size() > 1 && tok[0] == '0') || tok.size() > 18) return {};
+            size_t idx = 0;
+            for (char c : tok) { if (c < '0' || c > '9') return {}; idx = idx * 10 + static_cast<size_t>(c - '0'); }
+            cur = cur[idx];
+        } else {
+            return {};
+        }
+        if (!cur.valid()) return {};
+    }
+    return cur;
+}
+
+// ---------------------------------------------------------------------------------------
+// Serialization: one iterative walk over the tape, writing straight into a byte buffer.
+// ---------------------------------------------------------------------------------------
+namespace detail {
+
+struct OutBuf {
+    char* p = nullptr;
+    size_t n = 0, cap = 0;
+    bool oom = false;
+    ~OutBuf() { std::free(p); }
+    // room for `need` more bytes (plus a little slack for the unconditional wide stores)
+    HYPERJSON_INLINE bool room(size_t need) {
+        if (HYPERJSON_LIKELY(n + need + 64 <= cap)) return true;
+        return grow(need);
+    }
+    HYPERJSON_NOINLINE bool grow(size_t need) {
+        if (oom) return false;
+        size_t ncap = cap ? cap * 2 : 4096;
+        while (ncap < n + need + 64) ncap *= 2;
+        char* np = static_cast<char*>(std::realloc(p, ncap));
+        if (!np) { oom = true; return false; }
+        p = np;
+        cap = ncap;
+        return true;
+    }
+};
+
+// Copies n bytes to out; the source must be readable 16 bytes past src + n, and out has slack.
+HYPERJSON_INLINE char* copy_bytes(char* out, const char* src, size_t n) noexcept {
+    if (HYPERJSON_LIKELY(n <= 16)) { char t[16]; std::memcpy(t, src, 16); std::memcpy(out, t, 16); return out + n; }
+    if (n <= 32) {
+        char a[16], b[16];
+        std::memcpy(a, src, 16);
+        std::memcpy(b, src + n - 16, 16);
+        std::memcpy(out, a, 16);
+        std::memcpy(out + n - 16, b, 16);
+        return out + n;
+    }
+    std::memcpy(out, src, n);
+    return out + n;
+}
+
+}  // namespace detail
+
+namespace detail {
+// Walks the tape once. The write cursor and the cursor of the container being written live
+// in locals (a char store aliases everything in memory, so a cursor kept in a struct would be
+// reloaded after every byte); only descending into a child saves state on a stack.
+template <bool Pretty>
+inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& opt, OutBuf& out) {
+    const uint64_t* const t = d.tape_;
+    auto ld = [&](size_t k) HYPERJSON_LAMBDA_INLINE { return Document::ld(t + k); };  // string words may be rewritten by a lazy decode
+    const char* const base = d.base_;
+    const size_t indent = opt.indent;
+    const bool plain = !opt.escape_slash && !opt.escape_unicode;  // input text needs no escaping check
+    const size_t mult = opt.escape_unicode ? 12 : 6;
+    Error status = Error::Ok;
+
+    struct Frame { size_t j, end; bool obj, first; };
+    std::vector<Frame> stack;
+    stack.reserve(64);
+    size_t depth = 0;
+
+    char* p = out.p + out.n;
+    char* limit = out.p + out.cap - 64;
+    // Room for `need` more bytes at p (the buffer keeps 64 bytes of slack for wide stores).
+    auto ensure = [&](size_t need) HYPERJSON_LAMBDA_INLINE -> bool {
+        if (HYPERJSON_LIKELY(p + need <= limit)) return true;
+        out.n = static_cast<size_t>(p - out.p);
+        const bool ok = out.grow(need);
+        p = out.p + out.n;
+        limit = out.p + out.cap - 64;
+        return ok;
+    };
+    // Writes the string at tape index i; returns the index after it. (Decoded text may need escaping.)
+    auto put_string = [&](size_t i) HYPERJSON_LAMBDA_INLINE -> size_t {
+        const uint64_t w = ld(i);
+        const uint8_t tg = tag_of(w);
+        if (HYPERJSON_LIKELY(tg == T_STR && plain)) {
+            *p++ = '"';
+            p = copy_bytes(p, base + (w & kOffMask), static_cast<size_t>((w >> 36) & 0xFFFFF));
+            *p++ = '"';
+            return i + 1;
+        }
+        const std::string_view sv = d.string_at(i);
+        if (!ensure(sv.size() * mult + 8)) return i + 2;
+        p = write_string(sv.data(), sv.size(), p, opt);
+        return i + (wide_tag(tg) ? 2 : 1);
+    };
+    // Worst-case bytes for the string at tape index i.
+    auto string_bound = [&](size_t i) HYPERJSON_LAMBDA_INLINE -> size_t {
+        const uint64_t w = ld(i);
+        const uint8_t tg = tag_of(w);
+        const size_t len = (tg == T_STR || tg == T_STRD) ? static_cast<size_t>((w >> 36) & 0xFFFFF) : static_cast<size_t>(t[i + 1]);
+        return (tg == T_STR && plain ? len : len * mult) + 8;
+    };
+    auto put_scalar = [&](size_t i) HYPERJSON_LAMBDA_INLINE -> size_t {
+        const uint64_t w = t[i];
+        switch (tag_of(w)) {
+            case T_INT: p = write_i64(static_cast<int64_t>(w << 8) >> 8, p); return i + 1;
+            case T_NULL: std::memcpy(p, "null", 4); p += 4; return i + 1;
+            case T_TRUE: std::memcpy(p, "true", 4); p += 4; return i + 1;
+            case T_FALSE: std::memcpy(p, "false", 5); p += 5; return i + 1;
+            case T_INT64: p = write_i64(static_cast<int64_t>(t[i + 1]), p); return i + 2;
+            case T_UINT64: p = write_u64(t[i + 1], p); return i + 2;
+            default: {  // T_DOUBLE
+                double v;
+                std::memcpy(&v, &t[i + 1], 8);
+                if (opt.original_numbers && base != nullptr) {  // copy the number's text from the input
+                    const char* src = base + (w & kOffMask);
+                    size_t k = 1;
+                    while (!ends_number(src[k])) ++k;
+                    p = copy_bytes(p, src, k);
+                } else if (HYPERJSON_UNLIKELY(!std::isfinite(v))) {
+                    if (opt.allow_nan_inf) {
+                        const char* w = std::isnan(v) ? "NaN" : v > 0 ? "Infinity" : "-Infinity";
+                        const size_t k = std::strlen(w);
+                        std::memcpy(p, w, k);
+                        p += k;
+                    } else if (opt.nan_inf_as_null) { std::memcpy(p, "null", 4); p += 4; }
+                    else if (status == Error::Ok) status = Error::NumberOverflow;
+                } else {
+                    p = write_double(v, p);
+                }
+                return i + 2;
+            }
+        }
+    };
+    auto put_newline = [&](size_t dep) HYPERJSON_LAMBDA_INLINE {
+        if (!Pretty) return;
+        *p++ = '\n';
+        std::memset(p, ' ', dep * indent);
+        p += dep * indent;
+    };
+
+    const uint8_t rt = tag_of(ld(root));
+    if (rt != T_OBJ && rt != T_ARR) {
+        if (!ensure(80 + (rt >= T_STR && rt <= T_STRDL ? string_bound(root) : 0))) return Error::OutOfMemory;
+        if (rt >= T_STR && rt <= T_STRP) put_string(root); else put_scalar(root);
+    } else {
+        // current container
+        size_t j = root + 1, end = static_cast<size_t>(t[root] & kPayloadMask);
+        bool obj = rt == T_OBJ, first = true;
+        if (!ensure(8)) return Error::OutOfMemory;
+        *p++ = obj ? '{' : '[';
+        ++depth;
+        for (;;) {
+            if (j >= end) {  // the container's end word
+                if (!ensure(16 + depth * indent)) return Error::OutOfMemory;
+                --depth;
+                if (Pretty && !first) put_newline(depth);
+                *p++ = obj ? '}' : ']';
+                if (stack.empty()) break;
+                const Frame f = stack.back();
+                stack.pop_back();
+                j = f.j; end = f.end; obj = f.obj; first = f.first;
+                continue;
+            }
+            // one element: [separator] [key ':'] value, with room for the worst case up front
+            size_t vi = j;
+            size_t need = 16 + (Pretty ? (depth + 1) * indent : 0);
+            if (obj) {
+                need += string_bound(j);
+                const uint8_t kt = tag_of(ld(j));
+                vi = j + (wide_tag(kt) ? 2 : 1);
+            }
+            const uint8_t vt = tag_of(ld(vi));
+            if (vt >= T_STR && vt <= T_STRP) need += string_bound(vi); else need += 64;
+            if (HYPERJSON_UNLIKELY(!ensure(need))) return Error::OutOfMemory;
+            if (!first) *p++ = ',';
+            first = false;
+            if (Pretty) put_newline(depth);
+            if (obj) {
+                put_string(j);
+                *p++ = ':';
+                if (Pretty) *p++ = ' ';
+            }
+            if (vt == T_OBJ || vt == T_ARR) {
+                stack.push_back({static_cast<size_t>(t[vi] & kPayloadMask) + 1, end, obj, first});  // resume after the child
+                *p++ = vt == T_OBJ ? '{' : '[';
+                end = static_cast<size_t>(t[vi] & kPayloadMask);
+                j = vi + 1;
+                obj = vt == T_OBJ;
+                first = true;
+                ++depth;
+                continue;
+            }
+            j = (vt >= T_STR && vt <= T_STRP) ? put_string(vi) : put_scalar(vi);
+        }
+    }
+    if (opt.newline_at_end) { if (!ensure(2)) return Error::OutOfMemory; *p++ = '\n'; }
+    out.n = static_cast<size_t>(p - out.p);
+    return out.oom ? Error::OutOfMemory : status;
+}
+}  // namespace detail
+
+inline Error Value::write_to(std::string& result, const WriteOptions& opt) const {
+    if (!valid()) return Error::TypeMismatch;
+    detail::OutBuf out;
+    out.room(doc_->input_len_ + (opt.indent ? doc_->input_len_ : 0) + 64);
+    const Error e = opt.indent ? detail::serialize_tape<true>(*doc_, i_, opt, out) : detail::serialize_tape<false>(*doc_, i_, opt, out);
+    if (e != Error::Ok) return e;
+    result.assign(out.p, out.n);
+    return Error::Ok;
+}
+
+inline std::string Value::to_string(const WriteOptions& opt) const {
+    std::string s;
+    if (write_to(s, opt) != Error::Ok) s.clear();
+    return s;
+}
+
+// Through a Writer: for mixing a tree into hand-written output.
+inline Error Value::write(Writer& w) const {
+    if (!valid()) return Error::TypeMismatch;
+    const Document& d = *doc_;
+    struct Frame { bool object, key_next; };
+    std::vector<Frame> st;
+    size_t i = i_;
+    const size_t stop = d.next(i_);
+    auto after_value = [&] { if (!st.empty() && st.back().object) st.back().key_next = true; };
+    while (i < stop) {
+        const uint64_t word = d.word(i);
+        const uint8_t t = detail::tag_of(word);
+        if (!st.empty() && st.back().object && st.back().key_next && t != detail::T_OBJ_END) {  // a key
+            w.key(d.string_at(i));
+            st.back().key_next = false;
+            i += detail::wide_tag(t) ? 2 : 1;
+            continue;
+        }
+        switch (t) {
+            case detail::T_NULL: w.null(); after_value(); ++i; break;
+            case detail::T_FALSE: w.boolean(false); after_value(); ++i; break;
+            case detail::T_TRUE: w.boolean(true); after_value(); ++i; break;
+            case detail::T_INT: w.int64(static_cast<int64_t>(word << 8) >> 8); after_value(); ++i; break;
+            case detail::T_INT64: w.int64(static_cast<int64_t>(d.word(i + 1))); after_value(); i += 2; break;
+            case detail::T_UINT64: w.uint64(d.word(i + 1)); after_value(); i += 2; break;
+            case detail::T_DOUBLE: { double v; const uint64_t b = d.word(i + 1); std::memcpy(&v, &b, 8); w.real(v); after_value(); i += 2; break; }
+            case detail::T_STR: case detail::T_STRD: w.string(d.string_at(i)); after_value(); ++i; break;
+            case detail::T_STRL: case detail::T_STRDL: case detail::T_STRE: case detail::T_STRP: w.string(d.string_at(i)); after_value(); i += 2; break;
+            case detail::T_ARR: w.begin_array(); st.push_back({false, false}); ++i; break;
+            case detail::T_OBJ: w.begin_object(); st.push_back({true, true}); ++i; break;
+            case detail::T_ARR_END: w.end_array(); st.pop_back(); after_value(); ++i; break;
+            case detail::T_OBJ_END: w.end_object(); st.pop_back(); after_value(); ++i; break;
+            default: ++i; break;
+        }
+    }
+    return w.status();
+}
+
+}  // namespace hyperjson

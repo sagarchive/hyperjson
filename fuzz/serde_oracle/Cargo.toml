@@ -1,0 +1,15 @@
+[package]
+name = "serde_oracle"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+serde = "1"
+serde_json = { version = "1", features = ["unbounded_depth"] }
+
+[profile.release]
+panic = "abort"
+opt-level = 2
