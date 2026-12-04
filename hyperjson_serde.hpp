@@ -295,7 +295,7 @@ struct Target {
 };
 struct FrameOps {
     Error (*key)(Frame&, std::string_view key, Fused&);     // objects: choose the next value's target
-    Target (*child)(Frame&);                                  // the target of the next value
+    Target (*child)(Frame&, Fused&);                          // the target of the next value
     Error (*end)(Frame&);                                     // the container closes
 };
 struct Frame {
@@ -307,29 +307,29 @@ struct Frame {
     Error deferred = Error::Ok;  // std::array: the first element error, reported if the length is right
     bool is_array_n = false;
     bool is_struct = false;   // the next value's target is `pending` (no call needed)
-    std::string key;     // maps: the pending key
 };
 
 template <class T> struct TypeOps;
 template <class T> HYPERJSON_INLINE Target target_of(T& obj) { return {&obj, &TypeOps<T>::scalar, &TypeOps<T>::begin}; }
 
 struct Fused {
-    Fused(const SerdeOptions& o, Target r) : so(o), root(r) {}
+    Fused(const SerdeOptions& o, Target r) : so(o), root(r) { st.reserve(16); }
     const SerdeOptions& so;
     Target root;
     bool root_used = false;
     Error err = Error::Ok;
     size_t skip = 0;          // > 0: inside a value being skipped (container depth)
     bool skip_next = false;   // the next value is skipped (an unknown member)
-    std::vector<Frame> st;
+    std::vector<Frame> st;   // trivially copyable frames: a push is a few stores
     std::string scratch;
+    std::string map_key;
 
     // The target of the value that is starting, or nullptr target for "skip it".
     HYPERJSON_INLINE Target value_target() {
         if (st.empty()) { if (root_used) return {}; root_used = true; return root; }
         Frame& f = st.back();
         if (f.is_struct) return f.pending;
-        return f.ops->child(f);
+        return f.ops->child(f, *this);
     }
     // An error at the current depth: inside a std::array it is deferred and the rest of that
     // element is skipped; otherwise reading stops (the parser still validates the rest).
@@ -399,14 +399,14 @@ struct Fused {
 template <class V>
 struct VecFrame {
     static Error key(Frame&, std::string_view, Fused&) { return Error::Ok; }
-    static Target child(Frame& f) { auto& v = *static_cast<V*>(f.obj); v.emplace_back(); return target_of(v.back()); }
+    static Target child(Frame& f, Fused&) { auto& v = *static_cast<V*>(f.obj); v.emplace_back(); return target_of(v.back()); }
     static Error end(Frame&) { return Error::Ok; }
     static constexpr FrameOps ops{&key, &child, &end};
 };
 template <class A>
 struct ArrFrame {
     static Error key(Frame&, std::string_view, Fused&) { return Error::Ok; }
-    static Target child(Frame& f) {
+    static Target child(Frame& f, Fused&) {
         auto& a = *static_cast<A*>(f.obj);
         const size_t i = f.next++;
         if (i >= a.size() || f.deferred != Error::Ok) return {};   // counted only
@@ -420,10 +420,12 @@ struct ArrFrame {
 };
 template <class M>
 struct MapFrame {
-    static Error key(Frame& f, std::string_view k, Fused&) { f.key.assign(k.data(), k.size()); return Error::Ok; }
-    static Target child(Frame& f) {
+    // The key waits in fu.map_key: the value it names starts with the very next event, before
+    // any nested container could set another one.
+    static Error key(Frame&, std::string_view k, Fused& fu) { fu.map_key.assign(k.data(), k.size()); return Error::Ok; }
+    static Target child(Frame& f, Fused& fu) {
         auto& m = *static_cast<M*>(f.obj);
-        auto& slot = m[f.key];
+        auto& slot = m[fu.map_key];
         slot = typename M::mapped_type{};   // a repeated key starts from a fresh value, as insert_or_assign does
         return target_of(slot);
     }
@@ -466,7 +468,7 @@ struct StructFrame {
         f.next = idx + 1;
         return Error::Ok;
     }
-    static Target child(Frame& f) { return f.pending; }
+    static Target child(Frame& f, Fused&) { return f.pending; }
     static Error end(Frame&) { return Error::Ok; }
     static Error end_strict(Frame& f) {
         Error err = Error::Ok;
@@ -485,7 +487,7 @@ struct StructFrame {
 // Types ----------------------------------------------------------------------------------
 template <class T>
 struct TypeOps {
-    static Error scalar(void* o, const Ev& e) {
+    HYPERJSON_INLINE static Error scalar(void* o, const Ev& e) {
         T& out = *static_cast<T*>(o);
         if constexpr (std::is_same_v<T, bool>) {
             if (e.k != Ev::Bool) return Error::TypeMismatch;
@@ -545,7 +547,7 @@ struct TypeOps {
             Frame f;
             f.obj = &out;
             f.ops = &VecFrame<T>::ops;
-            fu.st.push_back(std::move(f));
+            fu.st.push_back(f);
             return Error::Ok;
         } else if constexpr (IsArray<T>::value) {
             if (object) return Error::TypeMismatch;
@@ -553,7 +555,7 @@ struct TypeOps {
             f.obj = &out;
             f.ops = &ArrFrame<T>::ops;
             f.is_array_n = true;
-            fu.st.push_back(std::move(f));
+            fu.st.push_back(f);
             return Error::Ok;
         } else if constexpr (IsMap<T>::value) {
             if (!object) return Error::TypeMismatch;
@@ -561,7 +563,7 @@ struct TypeOps {
             Frame f;
             f.obj = &out;
             f.ops = &MapFrame<T>::ops;
-            fu.st.push_back(std::move(f));
+            fu.st.push_back(f);
             return Error::Ok;
         } else if constexpr (Registered<T>) {
             if (!object) return Error::TypeMismatch;
@@ -569,7 +571,7 @@ struct TypeOps {
             f.obj = &out;
             f.ops = fu.so.require_all_fields ? &StructFrame<T>::ops_strict : &StructFrame<T>::ops;
             f.is_struct = true;
-            fu.st.push_back(std::move(f));
+            fu.st.push_back(f);
             return Error::Ok;
         } else if constexpr (std::is_arithmetic_v<T> || std::is_same_v<T, std::string>) {
             (void)out; (void)object; (void)fu;
@@ -580,6 +582,138 @@ struct TypeOps {
     }
 };
 
+// ---------------------------------------------------------------------------------------
+// The common shape, specialized: a flat struct (every member a bool, number, string, or an
+// optional of one), or a vector of them. The state is a few integers instead of a frame stack,
+// and each value goes straight to its member's converter instead of through function
+// pointers. Same events, same converters and the same first-error rule as Fused, so the result
+// and the error are the same; every other shape uses Fused.
+// ---------------------------------------------------------------------------------------
+template <class M> struct FlatMember : std::bool_constant<std::is_arithmetic_v<M> || std::is_same_v<M, std::string>> {};
+template <class M> struct FlatMember<std::optional<M>> : std::bool_constant<std::is_arithmetic_v<M> || std::is_same_v<M, std::string>> {};
+template <class S> constexpr bool flat_struct() {
+    if constexpr (Registered<S>) {
+        using F = std::remove_cvref_t<decltype(hyperjson_fields(static_cast<const S*>(nullptr)))>;
+        return []<size_t... I>(std::index_sequence<I...>) {
+            return sizeof...(I) <= 64 &&
+                   (FlatMember<std::remove_cvref_t<decltype(std::declval<S&>().*(std::get<I>(std::declval<F&>()).ptr))>>::value && ...);
+        }(std::make_index_sequence<std::tuple_size_v<F>>{});
+    } else {
+        return false;
+    }
+}
+template <class T> struct FlatRoot : std::bool_constant<flat_struct<T>()> { using S = T; static constexpr bool vec = false; };
+template <class E, class A> struct FlatRoot<std::vector<E, A>> : std::bool_constant<flat_struct<E>()> { using S = E; static constexpr bool vec = true; };
+
+template <class Root>
+struct FlatFused {
+    static constexpr bool kVec = FlatRoot<Root>::vec;
+    using S = typename FlatRoot<Root>::S;
+    using SF = StructFrame<S>;
+    static constexpr size_t N = SF::N;
+    static constexpr int kStructDepth = kVec ? 2 : 1;
+
+    FlatFused(Root& r, const SerdeOptions& o) : root(r), so(o) {}
+    Root& root;
+    const SerdeOptions& so;
+    S* cur = nullptr;
+    Error err = Error::Ok;
+    int depth = 0;           // containers open in the document (skipped ones excluded)
+    int skip = 0;            // > 0: inside a skipped value, this many containers deep
+    int field = -1;          // inside a struct: the member the next value fills; -1 none; -2 skip it
+    size_t next = 0;         // the member expected next (declaration order is the usual one)
+    uint64_t seen = 0;
+    std::string scratch;
+
+    HYPERJSON_INLINE bool idle() const { return err != Error::Ok; }
+    HYPERJSON_INLINE void fail(Error e) { err = e; }
+    HYPERJSON_INLINE void start_struct(S& s) { cur = &s; field = -1; next = 0; seen = 0; }
+
+    template <class E>
+    HYPERJSON_INLINE void put(const E& e) {   // a scalar for member `field`
+        [&]<size_t... I>(std::index_sequence<I...>) {
+            (void)((static_cast<size_t>(field) == I &&
+                    (err = TypeOps<std::remove_reference_t<decltype(cur->*(std::get<I>(SF::kFields).ptr))>>::scalar(&(cur->*(std::get<I>(SF::kFields).ptr)), e), true)) || ...);
+        }(std::make_index_sequence<N>{});
+    }
+    HYPERJSON_INLINE void scalar(const Ev& e) {
+        if (idle() || skip) return;
+        if (depth == kStructDepth) {
+            if (field >= 0) put(e);
+            field = -1;                         // an unknown member's scalar is just dropped
+            return;
+        }
+        fail(Error::TypeMismatch);              // a scalar where the struct (or the array) should be
+    }
+    HYPERJSON_INLINE void begin(bool object) {
+        if (idle()) return;
+        if (skip) { ++skip; return; }
+        if (depth == kStructDepth) {
+            if (field == -2) { field = -1; skip = 1; return; }
+            fail(Error::TypeMismatch);          // a container where a member's scalar should be
+            return;
+        }
+        if constexpr (kVec) {
+            if (depth == 0) {
+                if (object) { fail(Error::TypeMismatch); return; }
+                root.clear();
+                depth = 1;
+                return;
+            }
+            if (!object) { fail(Error::TypeMismatch); return; }   // an element that is not an object
+            start_struct(root.emplace_back());
+        } else {
+            if (!object) { fail(Error::TypeMismatch); return; }
+            start_struct(root);
+        }
+        depth = kStructDepth;
+    }
+    HYPERJSON_INLINE void end() {
+        if (idle()) return;
+        if (skip) { --skip; return; }
+        if (depth == kStructDepth && so.require_all_fields) {
+            bool missing = false;
+            [&]<size_t... I>(std::index_sequence<I...>) {
+                ((missing = missing || (I < 64 && !(seen & (1ULL << I)) &&
+                                        !IsOptional<std::remove_reference_t<decltype(cur->*(std::get<I>(SF::kFields).ptr))>>::value)), ...);
+            }(std::make_index_sequence<N>{});
+            if (missing) { fail(Error::KeyNotFound); return; }
+        }
+        --depth;
+    }
+
+    HYPERJSON_INLINE void on_object_begin() { begin(true); }
+    HYPERJSON_INLINE void on_array_begin() { begin(false); }
+    HYPERJSON_INLINE void on_object_end() { end(); }
+    HYPERJSON_INLINE void on_array_end() { end(); }
+    HYPERJSON_INLINE void on_key(std::string_view k, bool esc) {
+        if (idle() || skip) return;
+        if (esc) {
+            scratch.resize(k.size() + 16);      // room for the 16-byte compares in key_is
+            scratch.resize(unescape(k, scratch.data()));
+            scratch.reserve(scratch.size() + 16);
+            k = scratch;
+        }
+        size_t idx = N;
+        if (next < N && key_is(k, SF::kNames[next])) idx = next;
+        else for (size_t i = 0; i < N; ++i) if (key_is(k, SF::kNames[i])) { idx = i; break; }
+        if (idx == N) {
+            if (so.deny_unknown_fields) { fail(Error::KeyNotFound); return; }
+            field = -2;
+            return;
+        }
+        field = static_cast<int>(idx);
+        seen |= 1ULL << idx;
+        next = idx + 1;
+    }
+    HYPERJSON_INLINE void on_string(std::string_view v, bool esc) { Ev e; e.k = Ev::Str; e.s = v; e.esc = esc; scalar(e); }
+    HYPERJSON_INLINE void on_int64(int64_t v, const char*) { Ev e; e.k = Ev::Int; e.i = v; scalar(e); }
+    HYPERJSON_INLINE void on_uint64(uint64_t v, const char*) { Ev e; e.k = Ev::UInt; e.u = v; scalar(e); }
+    HYPERJSON_INLINE void on_double(double v, const char*) { Ev e; e.k = Ev::Dbl; e.d = v; scalar(e); }
+    HYPERJSON_INLINE void on_bool(bool v) { Ev e; e.k = Ev::Bool; e.b = v; scalar(e); }
+    HYPERJSON_INLINE void on_null() { Ev e; scalar(e); }
+};
+
 }  // namespace detail
 
 // From a tree already parsed.
@@ -588,7 +722,6 @@ Error from_value(const Value& v, T& out, const SerdeOptions& so = {}) {
     return detail::read_value(v, out, so);
 }
 
-// From JSON text. T is a registered struct, or any supported container / scalar type.
 // From JSON text. T is a registered struct, or any supported container / scalar type. The
 // document is validated in full, then read straight into out with no tree in between (lenient
 // input goes through a Document instead).
@@ -598,6 +731,11 @@ Error from_json(std::string_view json, T& out, const Options& opt = {}, const Se
         Document d;
         if (Error e = d.parse(json, opt); e != Error::Ok) return e;
         return detail::read_value(d.root(), out, so);
+    }
+    if constexpr (detail::FlatRoot<T>::value) {
+        detail::FlatFused<T> f(out, so);
+        const Error e = parse_sax(json, f, opt);
+        return e != Error::Ok ? e : f.err;
     }
     detail::Fused f(so, detail::target_of(out));
     const Error e = parse_sax(json, f, opt);

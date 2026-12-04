@@ -30,6 +30,19 @@ struct Tweet {
     uint8_t small = 0;
 };
 HYPERJSON_FIELDS(User, id, name, email, verified)
+struct Flat {   // every member kind the flat reader takes
+    uint8_t u8 = 0;
+    int32_t i32 = 0;
+    uint64_t u64 = 0;
+    double d = 0;
+    float f = 0;
+    bool b = false;
+    std::string s;
+    std::optional<int64_t> oi;
+    std::optional<std::string> os;
+    std::optional<double> od;
+};
+HYPERJSON_FIELDS(Flat, u8, i32, u64, d, f, b, s, oi, os, od)
 HYPERJSON_FIELDS(Tweet, id, text, score, tags, user, counts, rgb, reply_to, small)
 
 using namespace hyperjson;
@@ -178,6 +191,61 @@ int main() {
                 std::abort();
             }
             (ea == Error::Ok ? ok : errs)++;
+        }
+        std::cout << "         (" << ok << " read, " << errs << " rejected, all identical)\n";
+        assert(ok > 20000 && errs > 20000);
+    });
+
+    RUN_TEST("8. flat structs and vectors of them (the specialized reader) match the tree path on 300,000 documents", {
+        static_assert(detail::FlatRoot<Flat>::value && detail::FlatRoot<std::vector<User>>::value && !detail::FlatRoot<Tweet>::value);
+        uint64_t st = 0x9E3779B97F4A7C15ULL;
+        auto rnd = [&] { st ^= st << 13; st ^= st >> 7; st ^= st << 17; return st; };
+        auto pick = [&](size_t n) { return static_cast<size_t>(rnd() % n); };
+        const char* vals[] = {"0", "1", "-1", "255", "256", "-129", "2147483647", "2147483648", "-2147483649", "9223372036854775807",
+                              "9223372036854775808", "18446744073709551615", "18446744073709551616", "-0", "1.5", "-2.25e3", "1e400", "3.4e39",
+                              "true", "false", "null", "\"\"", "\"ab\"", "\"a\\nb\"", "\"\\u00e9\\ud83d\\ude00\"", "\"Jos\xc3\xa9\"",
+                              "[]", "{}", "[1,{\"x\":[null]}]", "{\"k\":{\"j\":[1,2]}}"};
+        const char* fkeys[] = {"\"u8\"", "\"i32\"", "\"u64\"", "\"d\"", "\"f\"", "\"b\"", "\"s\"", "\"oi\"", "\"os\"", "\"od\"", "\"zz\"", "\"\\u0073\"",
+                               "\"id\"", "\"name\"", "\"email\"", "\"verified\""};
+        auto ws = [&] { const char* w[] = {"", "", " ", "\n "}; return std::string(w[pick(4)]); };
+        auto object = [&](size_t key_from, size_t key_count) {
+            std::string j = "{";
+            for (size_t i = 0, n = pick(9); i < n; ++i) {
+                if (i) j += ',';
+                j += ws() + fkeys[key_from + pick(key_count)] + ws() + ":" + ws() + vals[pick(30)] + ws();
+            }
+            return j + "}";
+        };
+        size_t ok = 0, errs = 0;
+        auto check = [&](auto& a, auto& b, const std::string& j, const SerdeOptions& so) {
+            Document d;
+            Error ea = d.parse(j);
+            if (ea == Error::Ok) ea = from_value(d.root(), a, so);
+            const Error eb = from_json(j, b, {}, so);
+            if (ea != eb || (ea == Error::Ok && to_json(a) != to_json(b))) {
+                std::fprintf(stderr, "mismatch on %s\n  tree: %s %s\n  flat: %s %s\n", j.c_str(), error_name(ea), to_json(a).c_str(), error_name(eb), to_json(b).c_str());
+                std::abort();
+            }
+            (ea == Error::Ok ? ok : errs)++;
+        };
+        for (int it = 0; it < 300000; ++it) {
+            SerdeOptions so;
+            so.require_all_fields = pick(6) == 0;
+            so.deny_unknown_fields = pick(6) == 0;
+            std::string j;
+            const size_t kind = pick(4);
+            if (kind == 0) j = object(0, 12);                                         // Flat
+            else if (kind == 1) j = object(10, 6);                                    // User
+            else {                                                                    // [User...], sometimes not objects
+                j = "[";
+                for (size_t i = 0, n = pick(4); i < n; ++i) { if (i) j += ','; j += pick(10) ? object(10, 6) : std::string(vals[pick(30)]); }
+                j += "]";
+                if (pick(10) == 0) j = vals[pick(30)];
+            }
+            if (pick(8) == 0 && !j.empty()) j[pick(j.size())] = "{}[]:,\"\\ 0a-"[pick(13)];   // corruption
+            if (kind == 0) { Flat a, b; check(a, b, j, so); }
+            else if (kind == 1) { User a, b; check(a, b, j, so); }
+            else { std::vector<User> a, b; check(a, b, j, so); }
         }
         std::cout << "         (" << ok << " read, " << errs << " rejected, all identical)\n";
         assert(ok > 20000 && errs > 20000);
