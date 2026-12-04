@@ -125,7 +125,8 @@ int main(int argc, char** argv) {
         // an error in the middle: the same error, whatever the chunking
         std::string broken = unit + "{\"x\": tru}\n" + unit;
         std::vector<Log> parts;
-        assert(parse_ndjson_parallel<Log>(pool, broken, [](size_t) { return Log{}; }, parts, {}, 64 * 1024) == parse_sax_many(broken, *new Log));
+        Log whole;
+        assert(parse_ndjson_parallel<Log>(pool, broken, [](size_t) { return Log{}; }, parts, {}, 64 * 1024) == parse_sax_many(broken, whole));
         // no trailing newline, blank lines, CRLF
         run("{\"a\":1}\r\n\r\n{\"a\":2}\n\n\n[3]", 1);
         run("", 1);
