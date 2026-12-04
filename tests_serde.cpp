@@ -5,6 +5,7 @@
 #include "hyperjson_serde.hpp"
 
 #include <cassert>
+#include <functional>
 #include <iostream>
 
 static int g_passed = 0;
@@ -125,6 +126,60 @@ int main() {
         big += "]";
         std::vector<User> users;
         assert(from_json(big, users) == Error::Ok && users.size() == 20000 && users[19999].name == "n19999" && *users[5].email == "e@x");
+    });
+
+    RUN_TEST("7. direct reading matches the tree path on 300,000 generated documents", {
+        uint64_t st = 0x2545F4914F6CDD1DULL;
+        auto rnd = [&] { st ^= st << 13; st ^= st >> 7; st ^= st << 17; return st; };
+        auto pick = [&](size_t n) { return static_cast<size_t>(rnd() % n); };
+        const char* strs[] = {"\"\"", "\"ann\"", "\"a\\nb\"", "\"Jos\xc3\xa9\"", "\"\\u00e9\\ud83d\\ude00\"", "\"q\\\"x\"", "\"\\\\\"", "\"tab\\tz\""};
+        const char* nums[] = {"0", "-1", "255", "256", "-129", "127", "2147483648", "9223372036854775807", "9223372036854775808",
+                              "18446744073709551615", "18446744073709551616", "-9223372036854775808", "1.5", "-0", "1e3", "0.1", "3.0e-5"};
+        const char* other[] = {"true", "false", "null", "[]", "{}", "[1,\"x\",{\"a\":[null]}]", "{\"k\":{\"j\":[1,2,{}]}}"};
+        std::function<std::string(int)> value = [&](int depth) -> std::string {
+            switch (pick(depth > 2 ? 3 : 6)) {
+                case 0: return strs[pick(8)];
+                case 1: return nums[pick(17)];
+                case 2: return other[pick(7)];
+                case 3: { std::string a = "["; for (size_t i = 0, n = pick(4); i < n; ++i) { if (i) a += ','; a += value(depth + 1); } return a + "]"; }
+                case 4: { std::string o = "{"; for (size_t i = 0, n = pick(3); i < n; ++i) { if (i) o += ','; o += strs[pick(8)]; o += ':'; o += value(depth + 1); } return o + "}"; }
+                default: { std::string o = "{"; const char* k[] = {"\"id\"", "\"name\"", "\"email\"", "\"verified\""}; for (size_t i = 0, n = pick(5); i < n; ++i) { if (i) o += ','; o += k[pick(4)]; o += ':'; o += value(depth + 1); } return o + "}"; }
+            }
+        };
+        const char* keys[] = {"\"id\"", "\"text\"", "\"score\"", "\"tags\"", "\"user\"", "\"counts\"", "\"rgb\"", "\"reply_to\"", "\"small\"", "\"zz\"", "\"\\u0069d\""};
+        auto ws = [&] { const char* w[] = {"", "", " ", "\n  ", "\t"}; return std::string(w[pick(5)]); };
+        size_t ok = 0, errs = 0;
+        for (int it = 0; it < 300000; ++it) {
+            std::string j = "{";
+            for (size_t i = 0, n = pick(9); i < n; ++i) {
+                if (i) j += ',';
+                j += ws() + keys[pick(11)] + ws() + ":" + ws();
+                const size_t kind = pick(10);
+                if (kind == 0) j += "[" + std::string(strs[pick(8)]) + "," + strs[pick(8)] + "]";
+                else if (kind == 1) j += "[1,2,3]";
+                else if (kind == 2) j += "{\"a\":1,\"b\":-2}";
+                else if (kind == 3) j += "{\"id\":7,\"name\":\"u\",\"email\":null}";
+                else j += value(0);
+                j += ws();
+            }
+            j += "}";
+            if (pick(8) == 0 && !j.empty()) j[pick(j.size())] = "{}[]:,\"\\ 0a-"[pick(13)];   // corruption
+            SerdeOptions so;
+            so.require_all_fields = pick(6) == 0;
+            so.deny_unknown_fields = pick(6) == 0;
+            Tweet a, b;
+            Document d;
+            Error ea = d.parse(j);
+            if (ea == Error::Ok) ea = from_value(d.root(), a, so);
+            const Error eb = from_json(j, b, {}, so);
+            if (ea != eb || (ea == Error::Ok && to_json(a) != to_json(b))) {
+                std::fprintf(stderr, "mismatch on %s\n  tree: %s %s\n  direct: %s %s\n", j.c_str(), error_name(ea), to_json(a).c_str(), error_name(eb), to_json(b).c_str());
+                std::abort();
+            }
+            (ea == Error::Ok ? ok : errs)++;
+        }
+        std::cout << "         (" << ok << " read, " << errs << " rejected, all identical)\n";
+        assert(ok > 20000 && errs > 20000);
     });
 
     std::cout << "\nALL " << g_passed << " TESTS PASSED!\n";
