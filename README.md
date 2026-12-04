@@ -1,8 +1,67 @@
 # hyperjson
 
-A C++20 JSON library in headers: SIMD parsing and validation, a tree, a writer, in-place editing, JSON Patch, NDJSON and push streams, and struct mapping. Kernels exist for ARM64 NEON, x86-64 AVX-512, AVX2 and SSE4.2, plus a portable scalar fallback. The SIMD tier is chosen at compile time from the compiler flags (there is no runtime dispatch), so an x86 build needs `-mavx2 -mpclmul` or similar.
+JSON in C++20 at the speed of memory bandwidth. Parse, validate, query, edit and write JSON, or read it straight into structs, from a handful of headers with no dependencies.
 
-Its main idea is that most questions about a document do not need a tree. Key extraction and path queries run in one pass over the bytes with no index, tape or DOM, extraction can spread one document over all cores, and a fused single-pass SAX parser covers full-document work with full RFC 8259 validation. The tree, writer and editor are there for the cases that do need them.
+On the benchmark machine (Apple M5) it extracts a field from a 40 MB document at 67 GB/s on all cores and 15.6 GB/s on one, where simdjson and yyjson reach 3 to 4 GB/s. The full table, including the places where yyjson is still faster, is [further down](#where-it-stands-against-simdjson-yyjson-and-sonic-rs).
+
+## The problem
+
+A JSON parser looks at every byte of its input, and a naive one handles one byte at a time: is this a quote, a bracket, a backslash, a digit? Each answer costs a few cycles, so a conventional parser tops out around 1 GB/s per core. Most real jobs do not need most of what a parser produces. Reading one field from a log line, counting records in a feed, or checking that a payload is well formed does not require building a tree of objects first, yet most libraries build one anyway.
+
+## What SIMD does about it
+
+SIMD (single instruction, multiple data) means one CPU instruction works on 16, 32 or 64 bytes at once. hyperjson uses it to turn the question "where is the structure of this text?" into arithmetic on bit masks, 64 bytes per step:
+
+```
+text      {"a":"hi","n":12}
+quotes    .1.1.1..1.1.1....     one SIMD compare finds every '"'
+inside    .11..111..11.....     prefix XOR of the quote bits: 1 while inside a string
+```
+
+Everything that is not inside a string and is one of `{ } [ ] : ,` is structure; everything inside a string can be ignored without looking at it. A few more mask tricks handle backslash escapes (a carry trick on runs of backslashes), UTF-8 validation (a lookup table applied to 16 bytes at a time), and skipping whole subtrees that cannot match a query. The result is that most bytes are never inspected one at a time. The technique comes from the simdjson papers (Langdale and Lemire, 2019); hyperjson's twist is what it does with the masks.
+
+## What hyperjson does with it
+
+- **Answers without building anything.** `query_path` and field extraction run directly on the masks, in one pass, with no tree, tape or index. That is where the largest speedups come from (3.6× on one core, 15.7× across cores).
+- **Fused parsing.** The full-document parser runs the JSON grammar as a state machine on the bit masks, with validation included, instead of first writing an index and then reading it back.
+- **Several cores on one document.** Each thread scans its chunk under both possible answers to "does this chunk start inside a string?", and a prefix XOR over the chunks picks the right one afterwards.
+- **A tree when you need one.** Compact 8-byte-per-word tape, lazy decoding of escaped strings, JSON Pointer, mutation, RFC 6902 / 7396 patching, and in-place text editing that leaves untouched bytes alone.
+- **Fast numbers and output.** Eisel-Lemire float parsing, exact 64-bit integers, shortest round-trip doubles on output (Schubfach).
+- **Verified, not just fast.** Conformance suites, differential fuzzing against three other parsers, z3 proofs of the bit tricks, and sanitizer runs (see [How it is checked](#how-it-is-checked)).
+
+Instruction sets: ARM64 NEON, x86-64 AVX-512, AVX2 and SSE4.2, and a portable scalar fallback. The kernel is chosen at compile time from the compiler flags, so build x86 code with the instruction set you want (`-mavx2 -mpclmul`, or `-march=native`).
+
+## Quick start
+
+Copy the headers you need next to your code, or use CMake (`find_package(hyperjson)` after `install`, or `add_subdirectory`) and link `hyperjson::hyperjson`. It needs a C++20 compiler.
+
+```cpp
+#include "hyperjson_dom.hpp"
+#include <iostream>
+
+int main() {
+    hyperjson::Document doc;
+    if (doc.parse(R"({"user":{"name":"ann"},"tags":["a","b"]})") != hyperjson::Error::Ok) return 1;
+    std::cout << doc.root()["user"]["name"].as_string() << "\n";   // ann
+    std::cout << doc.root()["tags"].size() << "\n";                 // 2
+}
+```
+
+```bash
+c++ -std=c++20 -O3 -march=native app.cpp -o app
+```
+
+| You want to | Use | Header |
+| --- | --- | --- |
+| Check that text is valid JSON | `validate(text)`, `explain(text)` for the position of the first error | `hyperjson.hpp` |
+| Pull a few values out of big input, fastest | `query_path`, `fused_for_each_field` (+ `_parallel` for all cores) | `hyperjson.hpp`, `hyperjson_parallel.hpp` |
+| Visit every value without a tree | `parse_sax` with a visitor | `hyperjson.hpp` |
+| Read, navigate, serialize | `Document` | `hyperjson_dom.hpp` |
+| Build or patch a document | `MutDoc`, `apply_patch`, `merge_patch` | `hyperjson_mut.hpp` |
+| Change a value in text and keep every other byte | `Editor` | `hyperjson_edit.hpp` |
+| Process NDJSON or chunked input | `parse_ndjson_parallel`, `PushParser` | `hyperjson_stream.hpp` |
+| Read into your own structs | `HYPERJSON_FIELDS`, `from_json`, `to_json` | `hyperjson_serde.hpp` |
+| Use it from C or Python | `hyperjson_c.h`, `bindings/python/hyperjson.py` | |
 
 ## Where it stands against simdjson, yyjson and sonic-rs
 
