@@ -11,21 +11,21 @@ make bench_real        # builds the comparison
 ./bench_real data      # run once so the first run is not cold on stage
 ```
 
-Keep a terminal with that last command ready and the page open in a browser tab. If the network fails, the page still works and the numbers on it are the ones from the README.
+Keep a terminal with that last command ready and the page open in a browser tab. Append `?noload` to the URL to skip the loader when you rehearse. If the network fails, the page still works and the numbers on it are the ones from the README.
 
 ## The talk
 
-**0:00, the problem (30 s).** "Every service that touches JSON reads one field out of a big document. The standard approach reads every byte one at a time and builds a tree of everything. That caps out around 1 GB per second per core, and most of the work is wasted."
+**0:00, the hero (40 s).** Let the loader play, then leave the page alone. "This line of JSON is being scanned right now. The orange bytes are the structure: brackets, colons, commas. Watch the counter: it takes five steps. Now I switch to one byte per step." Click "1 byte per step" and let it run. "Same answer, 139 steps. That gap is the whole idea."
 
-**0:30, the race (30 s).** Open the page and run the race. "Same question, add up one field in 40 MB of tweets. Those four bars fill at each engine's real measured speed, slowed 350 times. The two on top are simdjson and yyjson, the fastest JSON libraries I know of. The bottom one is ours on all cores."
+**0:40, the problem (20 s).** Scroll one screen. The sentence lights up as you scroll. "Every program reads one field out of a big document. A normal parser reads every byte and builds a tree of everything. That caps it near one gigabyte a second."
 
-**1:00, what SIMD changes (45 s).** Scroll to the duel and press Play. "SIMD means one instruction looks at 16, 32 or 64 bytes. Both lanes find exactly the same structure. One takes 52 steps, the other takes 4." Then the masks demo: type a string with an escaped quote and press Show all. "A quote flips a switch. A few shift-and-XOR instructions flip it for 64 bytes at once, so we know which bytes are inside strings without reading them."
+**1:00, how it finds structure (50 s).** Scroll slowly through the pinned section; it advances on scroll, so you control the pace. At step two point at the orange `e`: "an escaped quote does not count." At step three: "each quote flips a switch, and a few shift-and-XOR instructions flip it for 64 bytes at once." At step four: "everything left over is structure, and we never looked inside the strings." If someone asks, type their own JSON into the field.
 
-**1:45, the honest numbers (30 s).** Scroll to the numbers. "3.6 times faster on one core for field extraction, 15 times across cores. Here are the places we lose: writing trees back out on number-heavy files, and building trees from documents made of tiny values. yyjson is still faster there, and those are the next things I fix."
+**1:50, the race (30 s).** The lines fill by themselves when the section scrolls into view. "Add up one field in 40 MB of tweets. Top two are simdjson and yyjson. Bottom two are us, on one core and on all ten. Slowed 350 times so you can watch."
 
-**2:15, live run (30 s).** Switch to the terminal and show `./bench_real data` output. Point at the `extract` and `query` lines.
+**2:20, the numbers (30 s).** Hover the list. "Fifteen times the best other engine on all cores. And here are the rows we lose: writing trees back out on number-heavy files, tiny-value documents, the no-SIMD fallback. Those are the next things I fix."
 
-**2:45, close (15 s).** "Headers only, no dependencies, C++20. Proofs for the bit tricks, fuzzed against three other parsers. Repository is on GitHub."
+**2:50, close (10 s).** Scroll to the orange screen. "Headers only, no dependencies. It is on GitHub."
 
 ## Questions you will get
 
