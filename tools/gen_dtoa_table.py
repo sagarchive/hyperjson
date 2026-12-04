@@ -1,107 +1,48 @@
-"""Generates and verifies the constants for hyperjson's shortest double -> string (Schubfach).
+"""Checks and generates the powers of ten behind hyperjson's double -> shortest string (Dragonbox).
 
-    python3 -I tools/gen_dtoa_table.py > dtoa_table.inc     (verification report goes to stderr)
+    python3 -I tools/gen_dtoa_table.py > dtoa_ext.inc     (the check report goes to stderr)
 
-For each k the table holds g(k) = floor(10^-k * 2^(125 - F)) + 1 with F = floor(-k * log2(10)),
-split into its high and low 63 bits, so that 2^125 <= g < 2^126.
+Dragonbox (J. Jeon, "Dragonbox: A New Floating-Point Binary-to-Decimal Conversion Algorithm")
+needs c(k) = ceil(10^k * 2^s), normalized to [2^127, 2^128), for k = -292..326. The parser's
+POW5_128 table (hyperjson.hpp, 5^q for q = -342..308, same mantissa as 10^q) already holds
+those bits: this script proves c(k) == POW5_128(k) + (k > 55 or k < -27) for every k the table
+has, and prints the 18 rows past its end (k = 309..326) that the writer keeps on its own.
 """
+import math
+import re
 import sys
+from fractions import Fraction
+from pathlib import Path
+
+K_MIN, K_MAX = -292, 326
 
 
-def flog2pow10(e):  # floor(e * log2(10)), exact
-    if e >= 0:
-        return (10 ** e).bit_length() - 1
-    return -((10 ** (-e) - 1).bit_length())
+def ceil_normalized(k):
+    v = Fraction(10) ** k
+    s = 127 - math.floor(k * math.log2(10))
+    while v * Fraction(2) ** s >= 2 ** 128:
+        s -= 1
+    while v * Fraction(2) ** s < 2 ** 127:
+        s += 1
+    x = v * Fraction(2) ** s
+    return -((-x.numerator) // x.denominator)
 
 
-def flog10pow2(q):  # floor(q * log10(2)) = largest k with 10^k <= 2^q, exact
-    if q >= 0:
-        k = len(str(1 << q)) - 1
-        return k
-    # 10^k <= 2^q with q < 0  <=>  10^-k >= 2^-q ... k = -ceil(log10(2^-q))
-    n = 1 << (-q)
-    s = len(str(n))
-    return -(s if 10 ** (s - 1) != n else s - 1)  # -ceil(log10(n))
+src = (Path(__file__).resolve().parent.parent / "hyperjson.hpp").read_text()
+start = src.index("inline constexpr uint64_t POW5_128[1302] = {")
+words = [int(w, 16) for w in re.findall(r"0x([0-9a-fA-F]+)ULL", src[start:src.index("};", start)])]
+assert len(words) == 1302
+table = {q: (words[2 * (q + 342)] << 64) | words[2 * (q + 342) + 1] for q in range(-342, 309)}
 
+for k in range(K_MIN, 309):
+    c = ceil_normalized(k)
+    assert 2 ** 127 <= c < 2 ** 128, k
+    assert c == table[k] + (k > 55 or k < -27), k
+print(f"ok: POW5_128 + (k > 55 || k < -27) == ceil(10^k), k = {K_MIN}..308", file=sys.stderr)
 
-def flog10threeqpow2(q):  # floor(log10(3/4 * 2^q)): largest k with 10^k <= 3*2^q/4
-    # compare 4 * 10^k <= 3 * 2^q exactly
-    k = flog10pow2(q)
-    while 4 * 10 ** k > 3 * 2 ** q if k >= 0 and q >= 0 else False:
-        k -= 1
-    # generic exact comparison with fractions
-    from fractions import Fraction
-    k = flog10pow2(q) + 1
-    while Fraction(10) ** k > Fraction(3, 4) * Fraction(2) ** q:
-        k -= 1
-    return k
-
-
-def fit(f, lo, hi, shift):
-    """Smallest-error multiplier m (and offset c) such that floor((x*m - c) / 2^shift) == f(x) on [lo, hi]."""
-    from fractions import Fraction
-    import math
-    # slope = f(x)/x on average; derive from the extreme points
-    return None
-
-
-Q_MIN, Q_MAX = -1074, 971
-K_MIN, K_MAX = -325, 293
-
-# --- the integer approximations of floor(q*log10(2)), floor(q*log2(10)) and floor(q*log10(2) + log10(3/4))
-def best_mul(f, lo, hi, shift, off_search=False):
-    import math
-    base = {10: math.log10(2), 2: math.log2(10)}
-    return None
-
-M10 = 661971961083410 if False else None
-
-# log10(2) * 2^50, log2(10) * 2^38 as candidate multipliers
-from decimal import Decimal, getcontext
-getcontext().prec = 60
-LOG10_2 = Decimal(2).log10()
-LOG2_10 = Decimal(10).ln() / Decimal(2).ln()
-A = int((LOG10_2 * (1 << 50)).to_integral_value())
-B = int((LOG2_10 * (1 << 38)).to_integral_value())
-# floor(log10(3/4 * 2^q)) = floor(q*log10(2) - log10(4/3)):  subtract log10(4/3) * 2^50
-LOG10_43 = (Decimal(4) / Decimal(3)).log10()
-C = int((LOG10_43 * (1 << 50)).to_integral_value())
-
-
-def check(name, approx, exact, lo, hi):
-    bad = [x for x in range(lo, hi + 1) if approx(x) != exact(x)]
-    print(f"{name}: {'ok' if not bad else f'MISMATCH at {bad[:5]}'} on [{lo}, {hi}]", file=sys.stderr)
-    return not bad
-
-
-ok = True
-ok &= check("flog10pow2 = (q*A)>>50", lambda q: (q * A) >> 50, flog10pow2, Q_MIN - 8, Q_MAX + 8)
-ok &= check("flog2pow10 = (e*B)>>38", lambda e: (e * B) >> 38, flog2pow10, -K_MAX - 8, -K_MIN + 8)
-ok &= check("flog10threeqpow2 = (q*A - C)>>50", lambda q: (q * A - C) >> 50, flog10threeqpow2, Q_MIN - 8, Q_MAX + 8)
-print(f"A={A} B={B} C={C}", file=sys.stderr)
-if not ok:
-    sys.exit(1)
-
-
-def g(k):
-    e = -k
-    F = flog2pow10(e)
-    sh = 125 - F
-    if e >= 0:
-        fl = (10 ** e << sh) if sh >= 0 else (10 ** e >> -sh)
-    else:
-        fl = (1 << sh) // 10 ** (-e)
-    return fl + 1
-
-
-M63 = (1 << 63) - 1
-print(f"// Generated by tools/gen_dtoa_table.py: g(k) = floor(10^-k * 2^(125 - floor(-k*log2 10))) + 1, k = {K_MIN}..{K_MAX}")
-print(f"// constants: A = {A} (log10 2 * 2^50), B = {B} (log2 10 * 2^38), C = {C} (log10 4/3 * 2^50)")
-print(f"inline constexpr int DTOA_K_MIN = {K_MIN}, DTOA_K_MAX = {K_MAX};")
-print(f"inline constexpr int64_t DTOA_A = {A}LL, DTOA_B = {B}LL, DTOA_C = {C}LL;")
-print("inline constexpr uint64_t DTOA_G[%d][2] = {" % (K_MAX - K_MIN + 1))
-for k in range(K_MIN, K_MAX + 1):
-    v = g(k)
-    assert (1 << 125) <= v < (1 << 126), k
-    print(f"    {{0x{v >> 63:016X}ULL, 0x{v & M63:016X}ULL}},  // k = {k}")
+print("// Generated by tools/gen_dtoa_table.py: ceil(10^k * 2^s) in [2^127, 2^128), k = 309..326")
+print("inline constexpr uint64_t DTOA_EXT[18][2] = {")
+for k in range(309, K_MAX + 1):
+    c = ceil_normalized(k)
+    print(f"    {{0x{c >> 64:016X}ULL, 0x{c & (2 ** 64 - 1):016X}ULL}},  // k = {k}")
 print("};")
