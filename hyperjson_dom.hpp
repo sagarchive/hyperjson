@@ -818,6 +818,19 @@ struct OutBuf {
     }
 };
 
+// Length of the number token at s: up to the first , ] } or byte below '!' (whitespace, and the
+// NUL padding after the input), eight bytes at a time. The lowest flagged byte is exact: the
+// borrow that can flag a byte falsely only runs upward from a byte that is flagged truly.
+HYPERJSON_INLINE size_t number_length(const char* s) noexcept {
+    constexpr uint64_t ones = 0x0101010101010101ULL, high = 0x8080808080808080ULL;
+    for (size_t k = 0;; k += 8) {
+        const uint64_t x = load_le64(s + k);
+        const uint64_t comma = x ^ (ones * ','), close = (x | (ones * 0x20)) ^ (ones * '}');   // ']' | 0x20 == '}'
+        const uint64_t m = (((comma - ones) & ~comma) | ((close - ones) & ~close) | ((x - ones * '!') & ~x)) & high;
+        if (m) return k + (ctz64(m) >> 3);
+    }
+}
+
 // Copies n bytes to out; the source must be readable 16 bytes past src + n, and out has slack.
 HYPERJSON_INLINE char* copy_bytes(char* out, const char* src, size_t n) noexcept {
     if (HYPERJSON_LIKELY(n <= 16)) { char t[16]; std::memcpy(t, src, 16); std::memcpy(out, t, 16); return out + n; }
@@ -905,9 +918,7 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
                 std::memcpy(&v, &t[i + 1], 8);
                 if (opt.original_numbers && base != nullptr) {  // copy the number's text from the input
                     const char* src = base + (w & kOffMask);
-                    size_t k = 1;
-                    while (!ends_number(src[k])) ++k;
-                    p = copy_bytes(p, src, k);
+                    p = copy_bytes(p, src, number_length(src));
                 } else if (HYPERJSON_UNLIKELY(!std::isfinite(v))) {
                     if (opt.allow_nan_inf) {
                         const char* w = std::isnan(v) ? "NaN" : v > 0 ? "Infinity" : "-Infinity";
