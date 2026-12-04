@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hyperjson: JSON at the speed of memory</title>
+<meta name="description" content="A C++20 JSON library that uses SIMD to find the structure of 64 bytes per step. Extract a field from 40 MB at 67 GB/s.">
+<meta property="og:title" content="hyperjson: JSON at the speed of memory">
+<meta property="og:description" content="SIMD JSON for C++20. 3.6x to 15.7x faster field extraction than simdjson and yyjson, with a tree, writer, editor, streams and struct mapping.">
+<style>
+:root{--bg:#0b1020;--panel:#121a30;--panel2:#18223d;--ink:#e8ecf6;--mute:#9aa6c2;--line:#26324f;--hj:#2fe0b0;--sj:#7f90b4;--yy:#c9a46a;--warn:#ff9f6b;--code:#0a0f1e;}
+@media (prefers-color-scheme:light){:root{--bg:#f6f8fc;--panel:#fff;--panel2:#eef2f9;--ink:#10172b;--mute:#52607e;--line:#d6dcea;--hj:#0b9d79;--sj:#6a7ba0;--yy:#a47a35;--warn:#c4521b;--code:#f0f3fa;}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+a{color:var(--hj)}
+.wrap{max-width:1040px;margin:0 auto;padding:0 22px}
+header.hero{padding:72px 0 40px;background:radial-gradient(1200px 400px at 20% -10%,color-mix(in srgb,var(--hj) 18%,transparent),transparent)}
+.kicker{color:var(--hj);font:600 13px/1 ui-monospace,Menlo,monospace;letter-spacing:.08em;text-transform:uppercase}
+h1{font-size:clamp(34px,6vw,60px);line-height:1.05;margin:14px 0 16px;letter-spacing:-.02em}
+h1 em{font-style:normal;color:var(--hj)}
+.lead{font-size:clamp(17px,2.2vw,21px);color:var(--mute);max-width:720px;margin:0 0 26px}
+.cta{display:flex;gap:12px;flex-wrap:wrap}
+.btn{display:inline-block;padding:11px 18px;border-radius:10px;border:1px solid var(--line);text-decoration:none;color:var(--ink);font-weight:600}
+.btn.primary{background:var(--hj);border-color:var(--hj);color:#04251c}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin-top:38px}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.stat b{display:block;font-size:30px;letter-spacing:-.02em;color:var(--hj)}
+.stat span{color:var(--mute);font-size:14px}
+section{padding:54px 0;border-top:1px solid var(--line)}
+h2{font-size:clamp(25px,3.4vw,34px);margin:0 0 8px;letter-spacing:-.015em}
+.sub{color:var(--mute);max-width:760px;margin:0 0 26px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:22px}
+button{font:inherit;cursor:pointer;background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:8px 14px;font-weight:600}
+button:hover{border-color:var(--hj)}
+/* race */
+.lane{display:grid;grid-template-columns:170px 1fr 84px;gap:12px;align-items:center;margin:11px 0}
+.lane-name{font-weight:600;font-size:15px}
+.track{height:22px;background:var(--panel2);border-radius:99px;overflow:hidden;border:1px solid var(--line)}
+.fill{height:100%;width:0;background:var(--sj);border-radius:99px}
+.lane.hj .fill{background:var(--hj)}
+.lane.other .fill{background:var(--yy)}
+.lane-time{font:600 14px ui-monospace,Menlo,monospace;color:var(--mute);text-align:right}
+.lane-time.done{color:var(--ink)}
+.note{color:var(--mute);font-size:14px;margin-top:12px}
+/* duel */
+.duel{display:grid;gap:18px}
+.dlabel{display:flex;justify-content:space-between;font-weight:600;margin-bottom:8px;flex-wrap:wrap;gap:6px}
+.dlabel span{font:600 14px ui-monospace,Menlo,monospace;color:var(--mute)}
+.cells{display:flex;flex-wrap:wrap;gap:3px;font:600 15px ui-monospace,Menlo,monospace}
+.cell{width:22px;height:30px;display:grid;place-items:center;background:var(--panel2);border:1px solid var(--line);border-radius:5px;color:var(--mute);transition:background .2s,color .2s,transform .2s}
+.cell.done{color:var(--ink)}
+.cell.instr{background:color-mix(in srgb,var(--yy) 22%,var(--panel2))}
+.cell.struct{background:color-mix(in srgb,var(--hj) 38%,var(--panel2));border-color:var(--hj);color:var(--ink)}
+.cell.now{transform:translateY(-3px);border-color:var(--ink)}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:14px;color:var(--mute);margin-top:14px}
+.legend i{display:inline-block;width:14px;height:14px;border-radius:4px;vertical-align:-2px;margin-right:6px;border:1px solid var(--line)}
+/* masks */
+textarea{width:100%;background:var(--code);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font:15px ui-monospace,Menlo,monospace;resize:vertical}
+.mrow{display:grid;grid-template-columns:230px 1fr;gap:14px;align-items:center;padding:8px 0;border-top:1px dashed var(--line);opacity:.18;transition:opacity .4s}
+.mrow.on{opacity:1}
+.mlabel b{display:block;font-family:ui-monospace,Menlo,monospace}
+.mlabel small{color:var(--mute);line-height:1.35;display:block}
+.mcells{display:flex;flex-wrap:wrap;gap:2px;font:600 14px ui-monospace,Menlo,monospace}
+.mc{min-width:17px;height:26px;display:grid;place-items:center;background:var(--code);border-radius:4px;color:var(--mute)}
+.mc.hit{background:var(--hj);color:#04251c}
+.mc.in{background:color-mix(in srgb,var(--yy) 45%,var(--code));color:var(--ink)}
+.mc.esc{background:var(--warn);color:#2a1100}
+.mbar{display:flex;gap:10px;align-items:center;margin:14px 0 4px;flex-wrap:wrap}
+/* bars */
+.bgroup{margin:0 0 22px}
+.bgroup h4{margin:0 0 7px;font-size:15px}
+.bgroup h4 small{display:block;color:var(--mute);font-weight:400;font-size:13px}
+.b{display:grid;grid-template-columns:78px 1fr 58px;gap:10px;align-items:center;margin:4px 0;font-size:13px}
+.bn{color:var(--mute)}
+.bt{height:12px;background:var(--panel2);border-radius:99px;overflow:hidden}
+.bar{display:block;height:100%;width:var(--w);border-radius:99px;transition:width 1.1s cubic-bezier(.2,.8,.2,1)}
+.js .bars:not(.in) .bar{width:0}
+.b.hj .bar{background:var(--hj)}.b.sj .bar{background:var(--sj)}.b.yy .bar{background:var(--yy)}
+.bv{font:600 13px ui-monospace,Menlo,monospace;text-align:right}
+.b.hj .bv{color:var(--hj)}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+@media(max-width:820px){.cols{grid-template-columns:1fr}.lane{grid-template-columns:1fr}.lane-time{text-align:left}.mrow{grid-template-columns:1fr}}
+.behind h3,.ahead h3{margin:0 0 14px}
+.behind h3{color:var(--warn)}
+pre{background:var(--code);border:1px solid var(--line);border-radius:12px;padding:16px;overflow:auto;font:14px/1.55 ui-monospace,Menlo,monospace}
+code{font-family:ui-monospace,Menlo,monospace}
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}
+.grid3 .card h3{margin:0 0 6px;font-size:17px}
+.grid3 .card p{margin:0;color:var(--mute);font-size:15px}
+.js .reveal{opacity:0;transform:translateY(14px);transition:opacity .7s,transform .7s}
+.js .reveal.in{opacity:1;transform:none}
+footer{padding:36px 0 60px;border-top:1px solid var(--line);color:var(--mute);font-size:14px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}.js .reveal{opacity:1;transform:none}.js .bars:not(.in) .bar{width:var(--w)}}
+</style>
+</head>
+<body>
+<header class="hero"><div class="wrap">
+  <div class="kicker">SIMD JSON for C++20</div>
+  <h1>JSON at the speed of <em>memory</em>.</h1>
+  <p class="lead">Most programs ask a small question of a big JSON document: one field, one count, one yes or no. hyperjson answers it by looking at 64 bytes per step instead of one, and never builds the tree you did not ask for.</p>
+  <div class="cta">
+    <a class="btn primary" href="https://github.com/sagarchive/hyperjson">View on GitHub</a>
+    <a class="btn" href="#try">Try it in 30 seconds</a>
+    <a class="btn" href="#numbers">See the numbers</a>
+  </div>
+  <div class="stats">
+    <div class="stat"><b>67 GB/s</b><span>extracting a field from 40 MB, all cores</span></div>
+    <div class="stat"><b>3.6×</b><span>faster field extraction than simdjson, one core</span></div>
+    <div class="stat"><b>0 deps</b><span>headers only, C++20</span></div>
+    <div class="stat"><b>5 kernels</b><span>NEON, AVX-512, AVX2, SSE4.2, scalar</span></div>
+  </div>
+</div></header>
+
+<main class="wrap">
+
+<section id="problem">
+  <h2>The same question, four engines</h2>
+  <p class="sub">The task: add up every <code>retweet_count</code> in 40 MB of tweets. Each bar fills at the engine's measured speed, slowed down 350 times so you can watch it.</p>
+  <div class="card">
+    <div id="race"></div>
+    <div class="cta" style="margin-top:14px"><button id="race-run">Run the race again</button></div>
+    <p class="note">Apple M5, best of 15 runs. simdjson and yyjson walk the whole document comparing keys; hyperjson has an extraction mode that never builds anything. The all-cores bar uses every core on one document.</p>
+  </div>
+</section>
+
+<section id="why">
+  <h2>Why a parser is slow</h2>
+  <p class="sub">A conventional parser reads one byte, decides what it is, then reads the next. Is it a quote? A bracket? A backslash? A few cycles each, so about 1 GB/s per core is the ceiling, and most of those decisions are about bytes nobody needed.</p>
+  <div class="grid3 reveal">
+    <div class="card"><h3>Byte at a time</h3><p>One comparison per byte. A 40 MB file is 40 million decisions before the first useful answer.</p></div>
+    <div class="card"><h3>Build everything</h3><p>Most libraries also build a tree of every value, even when the question needs three of them.</p></div>
+    <div class="card"><h3>Wait for one core</h3><p>One document, one thread. The other cores sit idle because a parser cannot tell where to cut a string.</p></div>
+  </div>
+</section>
+
+<section id="simd">
+  <h2>What SIMD changes</h2>
+  <p class="sub">SIMD means one CPU instruction works on 16, 32 or 64 bytes at once. Left: the old way. Right: the SIMD way. Both find exactly the same structure (green); only the number of steps differs. The window here is 16 bytes so it fits on screen, the real kernels take 32 or 64.</p>
+  <div class="card duel">
+    <div><div class="dlabel">One byte per step <span>steps: <b id="scalar-steps">0</b></span></div><div class="cells" id="lane-scalar"></div></div>
+    <div><div class="dlabel">16 bytes per step (64 in the real thing) <span>steps: <b id="simd-steps">0</b></span></div><div class="cells" id="lane-simd"></div></div>
+    <div class="legend"><span><i style="background:color-mix(in srgb,var(--hj) 38%,var(--panel2));border-color:var(--hj)"></i>structure: { } [ ] : ,</span><span><i style="background:color-mix(in srgb,var(--yy) 22%,var(--panel2))"></i>inside a string</span></div>
+    <div class="cta"><button id="duel-play">Play</button><button id="duel-reset">Reset</button></div>
+  </div>
+</section>
+
+<section id="masks">
+  <h2>How it finds structure without looking at each byte</h2>
+  <p class="sub">The trick is to turn "where are the strings?" into arithmetic on a 64-bit number, one bit per byte. Type any JSON (up to 64 characters) and step through it. Escaped quotes and backslash runs are handled the way the real kernel handles them.</p>
+  <div class="card">
+    <textarea id="mask-input" rows="2" spellcheck="false">{"id":1,"q":"say \"hi\"","ok":[true,{"k":"a,b"}]}</textarea>
+    <div class="mbar"><button id="mask-next">Next step</button><button id="mask-all">Show all</button><span id="mask-steps" class="note"></span></div>
+    <div id="mask-rows"></div>
+    <p class="note">The inside-string row is a prefix XOR: each quote flips the state, so a few shift-and-XOR instructions compute it for 64 bytes. The z3 proofs in the repository show it matches a plain byte-by-byte parser for every possible input.</p>
+  </div>
+</section>
+
+<section id="numbers">
+  <h2>The numbers, including the ones that lose</h2>
+  <p class="sub">All measured on an Apple M5 (ARM NEON), best of 15 runs, higher is better. The x86 kernels were verified for correctness but not timed, so no x86 numbers appear here.</p>
+  <div class="cols">
+    <div class="ahead"><h3>Where hyperjson leads</h3><div class="bars"><div class="bgroup"><h4>Extract one field, 40 MB, all 10 cores<small>GB/s</small></h4><div class="b hj"><span class="bn">hyperjson</span><span class="bt"><i class="bar" style="--w:100.0%"></i></span><span class="bv">67.75</span></div><div class="b sj"><span class="bn">simdjson</span><span class="bt"><i class="bar" style="--w:6.4%"></i></span><span class="bv">4.31</span></div><div class="b yy"><span class="bn">yyjson</span><span class="bt"><i class="bar" style="--w:4.5%"></i></span><span class="bv">3.06</span></div></div><div class="bgroup"><h4>Extract one field, one core<small>GB/s</small></h4><div class="b hj"><span class="bn">hyperjson</span><span class="bt"><i class="bar" style="--w:100.0%"></i></span><span class="bv">15.63</span></div><div class="b sj"><span class="bn">simdjson</span><span class="bt"><i class="bar" style="--w:27.6%"></i></span><span class="bv">4.31</span></div><div class="b yy"><span class="bn">yyjson</span><span class="bt"><i class="bar" style="--w:19.6%"></i></span><span class="bv">3.06</span></div></div><div class="bgroup"><h4>Path query, twitter.json<small>GB/s</small></h4><div class="b hj"><span class="bn">hyperjson</span><span class="bt"><i class="bar" style="--w:100.0%"></i></span><span class="bv">12.16</span></div><div class="b sj"><span class="bn">simdjson</span><span class="bt"><i class="bar" style="--w:57.1%"></i></span><span class="bv">6.94</span></div><div class="b yy"><span class="bn">yyjson</span><span class="bt"><i class="bar" style="--w:41.9%"></i></span><span class="bv">5.10</span></div></div><div class="bgroup"><h4>Visit every value, twitter.json<small>GB/s</small></h4><div class="b hj"><span class="bn">hyperjson</span><span class="bt"><i class="bar" style="--w:100.0%"></i></span><span class="bv">6.93</span></div><div class="b sj"><span class="bn">simdjson</span><span class="bt"><i class="bar" style="--w:63.3%"></i></span><span class="bv">4.39</span></div><div class="b yy"><span class="bn">yyjson</span><span class="bt"><i class="bar" style="--w:63.6%"></i></span><span class="bv">4.41</span></div></div><div class="bgroup"><h4>Visit every value, citm_catalog.json<small>GB/s</small></h4><div class="b hj"><span class="bn">hyperjson</span><span class="bt"><i class="bar" style="--w:100.0%"></i></span><span class="bv">7.58</span></div><div class="b sj"><span class="bn">simdjson</span><span class="bt"><i class="bar" style="--w:60.2%"></i></span><span class="bv">4.56</span></div><div class="b yy"><span class="bn">yyjson</span><span class="bt"><i class="bar" style="--w:62.5%"></i></span><span class="bv">4.74</span></div></div><div class="bgroup"><h4>NDJSON, 1.2 million documents, 10 cores<small>GB/s</small></h4><div class="b hj"><span class="bn">hyperjson</span><span class="bt"><i class="bar" style="--w:100.0%"></i></span><span class="bv">23.09</span></div><div class="b sj"><span class="bn">simdjson</span><span class="bt"><i class="bar" style="--w:21.0%"></i></span><span class="bv">4.86</span></div><div class="b yy"><span class="bn">yyjson</span><span class="bt"><i class="bar" style="--w:10.2%"></i></span><span class="bv">2.35</span></div></div><div class="bgroup"><h4>Build a tree, gsoc-2018.json<small>GB/s</small></h4><div class="b hj"><span class="bn">hyperjson</span><span class="bt"><i class="bar" style="--w:100.0%"></i></span><span class="bv">7.91</span></div><div class="b sj"><span class="bn">simdjson</span><span class="bt"><i class="bar" style="--w:70.0%"></i></span><span class="bv">5.54</span></div><div class="b yy"><span class="bn">yyjson</span><span class="bt"><i class="bar" style="--w:68.5%"></i></span><span class="bv">5.42</span></div></div><div class="bgroup"><h4>Build a tree, github_events.json<small>GB/s</small></h4><div class="b hj"><span class="bn">hyperjson</span><span class="bt"><i class="bar" style="--w:100.0%"></i></span><span class="bv">6.17</span></div><div class="b sj"><span class="bn">simdjson</span><span class="bt"><i class="bar" style="--w:80.6%"></i></span><span class="bv">4.97</span></div><div class="b yy"><span class="bn">yyjson</span><span class="bt"><i class="bar" style="--w:85.9%"></i></span><span class="bv">5.3</span></div></div><div class="bgroup"><h4>110-byte messages, parse and walk<small>million messages per second</small></h4><div class="b hj"><span class="bn">hyperjson</span><span class="bt"><i class="bar" style="--w:100.0%"></i></span><span class="bv">14.7</span></div><div class="b sj"><span class="bn">simdjson</span><span class="bt"><i class="bar" style="--w:63.9%"></i></span><span class="bv">9.4</span></div><div class="b yy"><span class="bn">yyjson</span><span class="bt"><i class="bar" style="--w:53.7%"></i></span><span class="bv">7.9</span></div></div></div></div>
+    <div class="behind"><h3>Where yyjson still wins</h3><div class="bars"><div class="bgroup"><h4>Build a tree, records.json (many tiny values)<small>GB/s</small></h4><div class="b hj"><span class="bn">hyperjson</span><span class="bt"><i class="bar" style="--w:74.0%"></i></span><span class="bv">2.22</span></div><div class="b sj"><span class="bn">simdjson</span><span class="bt"><i class="bar" style="--w:72.7%"></i></span><span class="bv">2.18</span></div><div class="b yy"><span class="bn">yyjson</span><span class="bt"><i class="bar" style="--w:100.0%"></i></span><span class="bv">3.00</span></div></div><div class="bgroup"><h4>Write a tree back out, citm_catalog.json<small>GB/s</small></h4><div class="b hj"><span class="bn">hyperjson</span><span class="bt"><i class="bar" style="--w:59.2%"></i></span><span class="bv">10.9</span></div><div class="b sj"><span class="bn">simdjson</span><span class="bt"><i class="bar" style="--w:25.0%"></i></span><span class="bv">4.6</span></div><div class="b yy"><span class="bn">yyjson</span><span class="bt"><i class="bar" style="--w:100.0%"></i></span><span class="bv">18.4</span></div></div><div class="bgroup"><h4>Write a tree back out, twitter.json<small>GB/s</small></h4><div class="b hj"><span class="bn">hyperjson</span><span class="bt"><i class="bar" style="--w:85.6%"></i></span><span class="bv">8.09</span></div><div class="b sj"><span class="bn">simdjson</span><span class="bt"><i class="bar" style="--w:20.8%"></i></span><span class="bv">1.97</span></div><div class="b yy"><span class="bn">yyjson</span><span class="bt"><i class="bar" style="--w:100.0%"></i></span><span class="bv">9.45</span></div></div><div class="bgroup"><h4>Read into structs, 10 MB of records<small>GB/s, yyjson with hand-written copying</small></h4><div class="b hj"><span class="bn">hyperjson</span><span class="bt"><i class="bar" style="--w:51.1%"></i></span><span class="bv">1.36</span></div><div class="b yy"><span class="bn">yyjson</span><span class="bt"><i class="bar" style="--w:100.0%"></i></span><span class="bv">2.66</span></div></div><div class="bgroup"><h4>Scalar fallback, no SIMD<small>GB/s</small></h4><div class="b hj"><span class="bn">hyperjson</span><span class="bt"><i class="bar" style="--w:20.0%"></i></span><span class="bv">0.9</span></div><div class="b yy"><span class="bn">yyjson</span><span class="bt"><i class="bar" style="--w:100.0%"></i></span><span class="bv">4.5</span></div></div></div>
+      <p class="note">Writing a tree back out loses on number-heavy documents, building a tree loses on documents made of tiny values, and the no-SIMD fallback is slow. These are the next things to fix.</p></div>
+  </div>
+</section>
+
+<section id="more">
+  <h2>More than a fast scanner</h2>
+  <div class="grid3 reveal">
+    <div class="card"><h3>Tree and writer</h3><p>Lazy, thread-safe string decoding, JSON Pointer, shortest round-trip doubles, pretty printing.</p></div>
+    <div class="card"><h3>Edit text in place</h3><p>Change one value at a JSON Pointer; every other byte of the document stays exactly as it was.</p></div>
+    <div class="card"><h3>Patch</h3><p>RFC 6902 JSON Patch and RFC 7396 Merge Patch, all-or-nothing.</p></div>
+    <div class="card"><h3>Streams</h3><p>Multi-core NDJSON, and a push parser that accepts input in any chunk size.</p></div>
+    <div class="card"><h3>Struct mapping</h3><p><code>HYPERJSON_FIELDS(User, id, name)</code> then <code>from_json</code> and <code>to_json</code>.</p></div>
+    <div class="card"><h3>C and Python</h3><p>A C interface and a ctypes Python binding, nothing to install.</p></div>
+  </div>
+</section>
+
+<section id="trust">
+  <h2>Why you can trust the speed</h2>
+  <div class="grid3 reveal">
+    <div class="card"><h3>Conformance</h3><p>All 283 required JSONTestSuite cases (95 valid, 188 invalid) come out right.</p></div>
+    <div class="card"><h3>Fuzzing</h3><p>215 million inputs compared with yyjson under ASan and UBSan, plus a four-way check against simdjson and Rust's serde_json.</p></div>
+    <div class="card"><h3>Proofs</h3><p>The bit tricks are proved for all 64-bit inputs with z3, and checked exhaustively where that is feasible.</p></div>
+    <div class="card"><h3>Sanitizers</h3><p>The test suites run clean under AddressSanitizer and UBSan, the threaded code under ThreadSanitizer, and on five instruction-set tiers (the x86 ones through emulation).</p></div>
+  </div>
+</section>
+
+<section id="try">
+  <h2>Try it in 30 seconds</h2>
+  <pre><code>git clone https://github.com/sagarchive/hyperjson &amp;&amp; cd hyperjson
+cat &gt; demo.cpp &lt;&lt;'EOF'
+#include "hyperjson_dom.hpp"
+#include &lt;iostream&gt;
+int main() {
+    hyperjson::Document doc;
+    if (doc.parse(R"({"user":{"name":"ann"},"tags":["a","b"]})") != hyperjson::Error::Ok) return 1;
+    std::cout &lt;&lt; doc.root()["user"]["name"].as_string() &lt;&lt; "\n";
+}
+EOF
+c++ -std=c++20 -O3 -march=native -I. demo.cpp -o demo &amp;&amp; ./demo     # ann</code></pre>
+  <p class="note">Reproduce every number above: <code>make fetch-real &amp;&amp; make bench-all</code>.</p>
+</section>
+
+</main>
+<footer><div class="wrap">
+  <a href="https://github.com/sagarchive/hyperjson">GitHub</a> · <a href="https://github.com/sagarchive/hyperjson#readme">README</a>
+  <p>Built on ideas from Langdale and Lemire, <em>Parsing Gigabytes of JSON per Second</em> (2019). Benchmarks compare against simdjson 3.10.1 and yyjson 0.10.0.</p>
+</div></footer>
+<script>document.documentElement.classList.add('js')</script>
+<script src="app.js"></script>
+</body>
+</html>
