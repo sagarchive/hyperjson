@@ -46,7 +46,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y clang-18 python3 && make fetch-real
       - name: SSE4.2, AVX2, AVX-512 (skipped where the CPU lacks them)
         run: |
-          for t in "sse4.2 -mpclmul sse4_2" "avx2 -mpclmul avx2" "avx512bw -mavx512vl -mvpclmulqdq avx512bw"; do
+          for t in "sse4.2 -mpclmul sse4_2" "avx2 -mpclmul avx2" "avx512bw -mavx512vl -mvpclmulqdq -mpclmul avx512bw"; do
             set -- $t; flag=$1; shift; need=${@: -1}
             if grep -q " $need" /proc/cpuinfo; then
               echo "::group::-m$flag"; make test-tier ISA_FLAGS="-m$flag ${*:1:$#-1}" || exit 1; echo "::endgroup::"
