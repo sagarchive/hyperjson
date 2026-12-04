@@ -1,4 +1,5 @@
 /* tests_c.c — the C interface, compiled as C. */
+#undef NDEBUG  // the checks are asserts with side effects: keep them in release builds
 #include "hyperjson_c.h"
 #include <assert.h>
 #include <stdio.h>

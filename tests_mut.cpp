@@ -5,6 +5,7 @@
  *   - building and editing, plus a cross-check of every corpus file through three paths
  *   build: make test-mut
  */
+#undef NDEBUG  // the checks are asserts with side effects: keep them in release builds
 #include "hyperjson_mut.hpp"
 
 #include <cassert>

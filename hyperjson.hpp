@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <limits>
 #include <type_traits>
+#include <utility>
 
 #if defined(_MSC_VER)
   #include <intrin.h>

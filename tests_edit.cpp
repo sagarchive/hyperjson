@@ -2,6 +2,7 @@
  * tests_edit.cpp — Editor: replace / remove / set on JSON text without a tree.
  * Every random edit is checked against the same change made through MutDoc and RFC 6902.
  */
+#undef NDEBUG  // the checks are asserts with side effects: keep them in release builds
 #include "hyperjson_edit.hpp"
 #include "hyperjson_mut.hpp"
 
