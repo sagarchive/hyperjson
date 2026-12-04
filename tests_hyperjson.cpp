@@ -5,6 +5,7 @@
  *   g++ -O3 -march=native -std=c++20 -Wall -Wextra tests_hyperjson.cpp -o tests_hyperjson && ./tests_hyperjson
  */
 
+#undef NDEBUG  // the checks are asserts with side effects: keep them in release builds
 #include "hyperjson.hpp"
 #include "hyperjson_dom.hpp"
 #if defined(__unix__) || defined(__APPLE__)

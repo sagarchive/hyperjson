@@ -2,6 +2,7 @@
  * tests_serde.cpp — structs from JSON and back (hyperjson_serde.hpp).
  *   build: make test-serde
  */
+#undef NDEBUG  // the checks are asserts with side effects: keep them in release builds
 #include "hyperjson_serde.hpp"
 
 #include <cassert>

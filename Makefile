@@ -215,6 +215,7 @@ fetch-extra:
 	for f in apache_builds gsoc-2018 github_events instruments marine_ik mesh mesh.pretty numbers random update-center \
 	         twitterescaped twitter_timeline semanticscholar-corpus google_maps_api_response tree-pretty; do \
 	  curl -fsSL -o data/$$f.json $(DATA)/$$f.json; done
+	curl -fsSL -o data/amazon_cellphones.ndjson $(DATA)/amazon_cellphones.ndjson
 	curl -fsSL -o third_party/jsonpatch/tests.json      $(GH)/json-patch/json-patch-tests/master/tests.json
 	curl -fsSL -o third_party/jsonpatch/spec_tests.json $(GH)/json-patch/json-patch-tests/master/spec_tests.json
 	mkdir -p third_party/simde
