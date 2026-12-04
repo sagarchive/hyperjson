@@ -1,0 +1,132 @@
+/**
+ * tests_serde.cpp — structs from JSON and back (hyperjson_serde.hpp).
+ *   build: make test-serde
+ */
+#include "hyperjson_serde.hpp"
+
+#include <cassert>
+#include <iostream>
+
+static int g_passed = 0;
+#define RUN_TEST(name, ...) do { __VA_ARGS__; ++g_passed; std::cout << "  [PASS] " << name << "\n"; } while (0)
+
+struct User {
+    int64_t id = 0;
+    std::string name;
+    std::optional<std::string> email;
+    bool verified = false;
+};
+struct Tweet {
+    uint64_t id = 0;
+    std::string text;
+    double score = 0;
+    std::vector<std::string> tags;
+    User user;
+    std::map<std::string, int32_t> counts;
+    std::array<int, 3> rgb{};
+    std::unique_ptr<User> reply_to;
+    uint8_t small = 0;
+};
+HYPERJSON_FIELDS(User, id, name, email, verified)
+HYPERJSON_FIELDS(Tweet, id, text, score, tags, user, counts, rgb, reply_to, small)
+
+using namespace hyperjson;
+
+int main() {
+    std::cout << "=== hyperjson serde tests ===\n";
+
+    RUN_TEST("1. read a nested struct; unknown members are skipped", {
+        Tweet t;
+        const char* j = R"({"extra":{"deep":[1,2,{"x":null}]},"id":18446744073709551615,"text":"héllo\n","score":2.5,
+            "tags":["a","b"],"user":{"id":-7,"name":"ann","email":null,"unknown":[true],"verified":true},
+            "counts":{"x":1,"y":-2},"rgb":[1,2,3],"reply_to":{"id":9,"name":"bob","email":"b@x"},"small":255,"tail":1})";
+        assert(from_json(j, t) == Error::Ok);
+        assert(t.id == UINT64_MAX && t.text == "h\xc3\xa9llo\n" && t.score == 2.5);
+        assert(t.tags.size() == 2 && t.tags[1] == "b");
+        assert(t.user.id == -7 && t.user.name == "ann" && !t.user.email && t.user.verified);
+        assert(t.counts.size() == 2 && t.counts["y"] == -2);
+        assert((t.rgb == std::array<int, 3>{1, 2, 3}));
+        assert(t.reply_to && t.reply_to->id == 9 && *t.reply_to->email == "b@x");
+        assert(t.small == 255);
+    });
+
+    RUN_TEST("2. round trip struct -> JSON -> struct -> JSON", {
+        Tweet t;
+        t.id = 42; t.text = "quote \" and \\ and \x01"; t.score = 0.1; t.tags = {"x", "y", ""};
+        t.user = {5, "u", std::string("e@x"), true};
+        t.counts = {{"a", 1}, {"b", 2}};
+        t.rgb = {7, 8, 9};
+        t.reply_to = std::make_unique<User>(User{1, "r", std::nullopt, false});
+        const std::string a = to_json(t);
+        Tweet u;
+        assert(from_json(a, u) == Error::Ok);
+        const std::string b = to_json(u);
+        assert(a == b);
+        assert(u.text == t.text && u.score == t.score && u.user.email == t.user.email && u.counts == t.counts);
+        Document d;                                  // the output is valid JSON the tree reads
+        assert(d.parse(a) == Error::Ok && d.root()["user"]["name"].as_string() == "u");
+        assert(to_json(User{1, "n", std::nullopt, false}) == R"({"id":1,"name":"n","email":null,"verified":false})");
+        assert(to_json(User{1, "n", std::nullopt, false}, WriteOptions{2}).find("\n  \"id\": 1") != std::string::npos);
+    });
+
+    RUN_TEST("3. type and range errors", {
+        User u;
+        assert(from_json(R"({"id":"x"})", u) == Error::TypeMismatch);
+        assert(from_json(R"({"id":1.5})", u) == Error::TypeMismatch);
+        assert(from_json(R"({"name":5})", u) == Error::TypeMismatch);
+        assert(from_json(R"({"verified":1})", u) == Error::TypeMismatch);
+        assert(from_json(R"({"id":9223372036854775808})", u) == Error::NumberOverflow);
+        assert(from_json("[1]", u) == Error::TypeMismatch);
+        assert(from_json(R"({"id":)", u) != Error::Ok);
+        Tweet t;
+        assert(from_json(R"({"small":256})", t) == Error::NumberOverflow);
+        assert(from_json(R"({"small":-1})", t) != Error::Ok);
+        assert(from_json(R"({"counts":{"a":2147483648}})", t) == Error::NumberOverflow);
+        assert(from_json(R"({"rgb":[1,2]})", t) == Error::TypeMismatch);
+        assert(from_json(R"({"tags":{}})", t) == Error::TypeMismatch);
+    });
+
+    RUN_TEST("4. require_all_fields and deny_unknown_fields", {
+        User u;
+        SerdeOptions strict;
+        strict.require_all_fields = true;
+        assert(from_json(R"({"id":1,"name":"a","verified":true})", u, {}, strict) == Error::Ok);   // optional may be absent
+        assert(from_json(R"({"id":1,"name":"a"})", u, {}, strict) == Error::KeyNotFound);
+        SerdeOptions deny;
+        deny.deny_unknown_fields = true;
+        assert(from_json(R"({"id":1,"zz":2})", u, {}, deny) == Error::KeyNotFound);
+        assert(from_json(R"({"id":1})", u, {}, deny) == Error::Ok);
+        User keep{77, "keep", std::nullopt, false};          // a missing member keeps its value
+        assert(from_json(R"({"id":3})", keep) == Error::Ok && keep.id == 3 && keep.name == "keep");
+    });
+
+    RUN_TEST("5. top-level containers and scalars", {
+        std::vector<User> v;
+        assert(from_json(R"([{"id":1,"name":"a"},{"id":2,"name":"b"}])", v) == Error::Ok && v.size() == 2 && v[1].name == "b");
+        assert(to_json(v) == R"([{"id":1,"name":"a","email":null,"verified":false},{"id":2,"name":"b","email":null,"verified":false}])");
+        std::vector<int> n;
+        assert(from_json("[1,2,3]", n) == Error::Ok && n.size() == 3);
+        double d = 0;
+        assert(from_json("1e3", d) == Error::Ok && d == 1000.0);
+        std::map<std::string, std::vector<double>> m;
+        assert(from_json(R"({"a":[1,2.5],"b":[]})", m) == Error::Ok && m["a"][1] == 2.5 && m["b"].empty());
+        std::unordered_map<std::string, std::string> um;
+        assert(from_json(R"({"k":"v"})", um) == Error::Ok && um["k"] == "v");
+        std::optional<int> o = 5;
+        assert(from_json("null", o) == Error::Ok && !o);
+        assert(to_json(std::optional<int>{}) == "null" && to_json(true) == "true" && to_json(std::string("é")) == "\"\xc3\xa9\"");
+    });
+
+    RUN_TEST("6. duplicate keys: the last one wins; large inputs", {
+        User u;
+        assert(from_json(R"({"id":1,"id":2})", u) == Error::Ok && u.id == 2);
+        std::string big = "[";
+        for (int i = 0; i < 20000; ++i) { if (i) big += ','; big += "{\"id\":" + std::to_string(i) + ",\"name\":\"n" + std::to_string(i) + "\",\"email\":\"e@x\",\"pad\":[1,2,3]}"; }
+        big += "]";
+        std::vector<User> users;
+        assert(from_json(big, users) == Error::Ok && users.size() == 20000 && users[19999].name == "n19999" && *users[5].email == "e@x");
+    });
+
+    std::cout << "\nALL " << g_passed << " TESTS PASSED!\n";
+    return 0;
+}
