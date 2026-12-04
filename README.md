@@ -2,6 +2,8 @@
 
 JSON in C++20 at the speed of memory bandwidth. Parse, validate, query, edit and write JSON, or read it straight into structs, from a handful of headers with no dependencies.
 
+**[Live demo with animations](https://sagarchive.github.io/hyperjson/)** · [Presenting it at a hackathon](docs/SHOWCASE.md)
+
 On the benchmark machine (Apple M5) it extracts a field from a 40 MB document at 67 GB/s on all cores and 15.6 GB/s on one, where simdjson and yyjson reach 3 to 4 GB/s. The full table, including the places where yyjson is still faster, is [further down](#where-it-stands-against-simdjson-yyjson-and-sonic-rs).
 
 ## The problem
