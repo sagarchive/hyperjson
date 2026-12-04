@@ -15,17 +15,17 @@ Keep a terminal with that last command ready and the page open in a browser tab.
 
 ## The talk
 
-**0:00, the hero (40 s).** Let the loader play, then leave the page alone. "This line of JSON is being scanned right now. The orange bytes are the structure: brackets, colons, commas. Watch the counter: it takes five steps. Now I switch to one byte per step." Click "1 byte per step" and let it run. "Same answer, 139 steps. That gap is the whole idea."
+**0:00, the hero (30 s).** Leave the page on the first screen. "That stream is JSON. Every row that crosses the line has been scanned 64 bytes at a time; the coloured bytes are the structure, the brackets, colons and commas. A normal parser reads those rows one byte at a time and tops out near one gigabyte a second."
 
-**0:40, the problem (20 s).** Scroll one screen. The sentence lights up as you scroll. "Every program reads one field out of a big document. A normal parser reads every byte and builds a tree of everything. That caps it near one gigabyte a second."
+**0:30, how it finds structure (45 s).** Scroll to section 01 and type into the box, ideally an escaped quote. "One compare finds every quote in 64 bytes. Each quote flips a switch, and six shift-and-XOR steps flip it for all 64 at once, so we know what is inside a string without reading it. The orange e is an escaped quote: it does not count."
 
-**1:00, how it finds structure (50 s).** Scroll slowly through the pinned section; it advances on scroll, so you control the pace. At step two point at the orange `e`: "an escaped quote does not count." At step three: "each quote flips a switch, and a few shift-and-XOR instructions flip it for 64 bytes at once." At step four: "everything left over is structure, and we never looked inside the strings." If someone asks, type their own JSON into the field.
+**1:15, no tree (30 s).** Scroll to section 02; the race starts by itself. "Add up one field in 40 MB of tweets. simdjson and yyjson, the fastest libraries I know, walk the whole document. hyperjson answers from the bit masks: 3.6 times faster on one core, 15.7 times on ten."
 
-**1:50, the race (30 s).** The lines fill by themselves when the section scrolls into view. "Add up one field in 40 MB of tweets. Top two are simdjson and yyjson. Bottom two are us, on one core and on all ten. Slowed 350 times so you can watch."
+**1:45, every core (20 s).** Section 03, click the chunks. "A chunk cut from the middle cannot know whether it starts inside a string, so it scans under both answers and a prefix XOR picks the right one. One bit crosses each boundary."
 
-**2:20, the numbers (30 s).** Hover the list. "Fifteen times the best other engine on all cores. And here are the rows we lose: writing trees back out on number-heavy files, tiny-value documents, the no-SIMD fallback. Those are the next things I fix."
+**2:05, the losses (35 s).** Section 04, click "Where yyjson wins". "And here is where it loses: dense documents made of tiny values, writing doubles, the no-SIMD fallback. Every number is reproducible with one make command."
 
-**2:50, close (10 s).** Scroll to the orange screen. "Headers only, no dependencies. It is on GitHub."
+**2:40, close (20 s).** Section 05: "Copy the headers, include, done", then the GitHub button.
 
 ## Questions you will get
 

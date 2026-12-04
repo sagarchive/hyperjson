@@ -3,107 +3,154 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>hyperjson. Read JSON at the speed of memory.</title>
-<meta name="description" content="A C++20 JSON library that looks at 64 bytes per step. Extract a field from 40 MB at 67 GB/s. Headers only.">
-<meta property="og:title" content="hyperjson. Read JSON at the speed of memory.">
-<meta property="og:description" content="SIMD JSON for C++20. Field extraction 3.6x to 15.7x faster than simdjson and yyjson, and an honest list of where it still loses.">
-<meta name="theme-color" content="#ecebe3">
-<link rel="preload" href="fonts/archivo-black.woff2" as="font" type="font/woff2" crossorigin>
+<title>hyperjson · Parse JSON at the speed of memory</title>
+<meta name="description" content="A header-only C++20 JSON library. SIMD kernels find the structure of 64 bytes per step: field extraction 3.6x faster than simdjson on one core, 15.7x across cores.">
+<meta property="og:title" content="hyperjson · Parse JSON at the speed of memory">
+<meta property="og:description" content="Header-only C++20 JSON with SIMD kernels for NEON, AVX-512, AVX2 and SSE4.2. Measured against simdjson and yyjson, losses included.">
+<meta name="theme-color" content="#08090b">
+<link rel="preload" href="fonts/inter-var.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<nav>
+  <div class="wrap">
+    <a class="logo" href="#"><i></i>hyperjson</a>
+    <div class="links"><a href="#how">How it works</a><a href="#numbers">Benchmarks</a><a href="#code">Docs</a><a href="#verified">Verification</a></div>
+    <div class="right"><a class="btn" href="https://github.com/sagarchive/hyperjson">★ GitHub</a><a class="btn solid" href="#code">Get started</a></div>
+  </div>
+</nav>
 
-<div id="loader" aria-hidden="true">
-  <div class="ld-word" id="ld-word"></div>
-  <div class="ld-num"><span id="ld-n">000</span><small>scanning</small></div>
-</div>
-<div id="cursor" aria-hidden="true"></div>
-
-<header class="bar">
-  <a class="mark" href="#top">hyperjson</a>
-  <span class="mid" id="chapter">00 Intro</span>
-  <span class="tel"><span id="t-clock">--:--:--</span><span id="t-fps">-- fps</span><a href="https://github.com/sagarchive/hyperjson">GitHub ↗</a></span>
+<header class="hero">
+  <canvas id="lanes" aria-hidden="true"></canvas>
+  <div class="hero-veil"></div>
+  <div class="wrap">
+    <div class="tag"><b>v1.0.0</b> C++20 · header-only · no dependencies</div>
+    <h1>Parse JSON at the speed of <span>memory.</span></h1>
+    <p class="lead">hyperjson finds the structure of <b>64 bytes in a few instructions</b>, then answers your question without building a tree you never asked for.</p>
+    <div class="cta">
+      <a class="btn solid" href="#code">Get started →</a>
+      <div class="cmd"><span>git clone</span> github.com/sagarchive/hyperjson <button data-copy="git clone https://github.com/sagarchive/hyperjson">Copy</button></div>
+    </div>
+    <div class="hero-stats">
+      <div><b>67.8 GB/s</b>field extraction, 10 cores</div>
+      <div><b>3.6×</b>simdjson, one core</div>
+      <div><b>283/283</b>JSONTestSuite cases</div>
+    </div>
+  </div>
 </header>
 
+<div class="strip"><div class="wrap">
+  <span><i></i><b>NEON</b> · <b>AVX-512</b> · <b>AVX2</b> · <b>SSE4.2</b> · scalar</span>
+  <span><b>215M</b> fuzz inputs vs yyjson</span>
+  <span>bit tricks <b>proved</b> with z3</span>
+  <span><b>ASan · UBSan · TSan</b> clean</span>
+</div></div>
+
 <main>
-<section class="hero" id="top" data-ch="00 Intro">
-  <div class="eyebrow"><span>Nº 01</span><span>C++20, headers only</span><span>v1.0.0</span><span>Apple M5 numbers</span></div>
-  <h1 aria-label="Read JSON at the speed of memory.">
-    <span class="ln"><span>Read JSON</span></span>
-    <span class="ln"><span>at the speed</span></span>
-    <span class="ln"><span>of <em>memory</em></span></span>
-  </h1>
-  <div class="ribbon-wrap">
-    <div class="ribbon" id="ribbon" role="img" aria-label="A line of JSON being scanned in wide steps. Brackets, colons and commas outside strings are highlighted."></div>
-    <div class="ctl">
-      <div class="seg" role="group" aria-label="Scan width">
-        <button id="m-simd" aria-pressed="true">32 bytes per step</button>
-        <button id="m-byte" aria-pressed="false">1 byte per step</button>
+<section id="how"><div class="wrap">
+  <div class="row">
+    <div class="copy">
+      <div class="eyebrow">01 · Structure</div>
+      <h2>Sixty-four bytes per step, not one.</h2>
+      <p class="sub">A conventional parser asks "is this a quote?" one byte at a time. hyperjson asks it of 64 bytes with one SIMD compare and gets back a 64-bit number, one bit per byte.</p>
+      <div class="points">
+        <div><span><b>Prefix XOR</b> of the quote bits marks everything inside a string, in six shift-and-XOR steps.</span></div>
+        <div><span><b>Escapes</b> come from an exact carry trick on runs of backslashes.</span></div>
+        <div><span>What is left is the <b>structure</b>: the only bytes the grammar ever looks at.</span></div>
       </div>
-      <div class="read">offset <b id="r-off">0000</b> · examined <b id="r-ex">0</b> B · steps <b id="r-st">0</b></div>
-      <div class="hint">move over the text to scan it yourself</div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><span class="dots"><i></i><i></i><i></i></span><span>live · edit the JSON</span></div>
+      <input class="mask-in" id="mask-input" spellcheck="false" maxlength="64" aria-label="JSON to analyse" value='{"id":1,"q":"say \"hi\"","tags":["a,b",{"k":[true]}]}'>
+      <div class="mrows" id="mrows"></div>
+      <div class="mnote" id="mnote"></div>
     </div>
   </div>
-  <div class="foot"><span>Scroll ↓</span><span>Parse · query · edit · write</span></div>
-</section>
+</div></section>
 
-<section class="ch" id="problem" data-ch="01 Problem">
-  <div class="no"><b>01</b><span>The problem</span></div>
-  <p class="read-p" id="p1" data-k="one field|every byte|a tree of everything|thrown away">Every program that touches JSON reads one field out of a very large document. A conventional parser reads every byte, one at a time, then builds a tree of everything it saw. That is why it stalls near one gigabyte a second, and why most of the work is thrown away.</p>
-</section>
-
-<section class="pin" id="simd" data-ch="02 Structure" aria-labelledby="simd-h">
-  <div class="stage">
-    <div>
-      <div class="no" style="margin-bottom:14px"><b>02</b><span>Finding structure</span></div>
-      <h2 id="simd-h">Flip a bit.<br>Skip <em>the string.</em></h2>
+<section><div class="wrap">
+  <div class="row flip">
+    <div class="copy">
+      <div class="eyebrow">02 · No tree</div>
+      <h2>Answers without building anything.</h2>
+      <p class="sub">Most programs read a few fields out of a large document. hyperjson's extraction and path queries run straight on the bit masks: no tape, no index, no tree.</p>
+      <div class="points">
+        <div><span>Add up every <b>retweet_count</b> in 40 MB of tweets. Each bar fills at the measured speed, slowed 350 times.</span></div>
+        <div><span>simdjson and yyjson answer by walking the whole document comparing keys, the fastest way they offer.</span></div>
+      </div>
     </div>
-    <div class="grid-wrap" id="grid"></div>
-    <div>
-      <div class="cap"><div class="step" id="cap-step">Step 1 of 4</div><p id="cap-p"></p></div>
-      <div class="try" style="margin-top:16px"><label for="mask-input">Try your own</label><input id="mask-input" spellcheck="false" maxlength="64" value="{&quot;id&quot;:1,&quot;q&quot;:&quot;say \&quot;hi\&quot;&quot;,&quot;a&quot;:[true,{&quot;k&quot;:&quot;a,b&quot;}]}"><span>scroll to step through</span></div>
+    <div class="panel">
+      <div class="panel-head"><span class="dots"><i></i><i></i><i></i></span><span>twitter.json × 64 · Apple M5</span></div>
+      <div id="race"></div>
+      <button class="again" id="again">↻ Run again</button>
     </div>
   </div>
-</section>
+</div></section>
 
-<section class="ch race" id="race" data-ch="03 Race">
-  <div class="no"><b>03</b><span>Same question, four engines</span></div>
-  <h2>Add up one field.<br>40 MB <em>of tweets.</em></h2>
-  <div id="lanes"></div>
-  <button class="again" id="again">↻ Run again</button>
-  <p class="fine">Each line fills at the engine's measured speed on twitter.json × 64, slowed 350 times. simdjson and yyjson walk the whole document comparing keys. hyperjson has an extraction mode that builds nothing, and the last line uses all ten cores on one document. Apple M5, best of 15 runs.</p>
-</section>
-
-<section class="ch" id="numbers" data-ch="04 Numbers">
-  <div class="no"><b>04</b><span>The numbers</span></div>
-  <div class="idx">
-    <div>
-      <h2>Measured, <em>losses included.</em></h2>
-      <div id="list" role="list"></div>
+<section><div class="wrap">
+  <div class="row">
+    <div class="copy">
+      <div class="eyebrow">03 · Every core</div>
+      <h2>One document, ten cores.</h2>
+      <p class="sub">A chunk cut from the middle of a document cannot know whether it starts inside a string. So each chunk scans under both answers at once, and a prefix XOR over the chunks' quote counts picks the right one afterwards.</p>
+      <div class="points">
+        <div><span>The only state that crosses a chunk boundary is <b>one bit</b>.</span></div>
+        <div><span>NDJSON splits at newlines instead: <b>23 GB/s</b> on 1.2 million documents.</span></div>
+      </div>
     </div>
-    <aside class="insp" id="insp" aria-live="polite"></aside>
+    <div class="panel">
+      <div class="panel-head"><span class="dots"><i></i><i></i><i></i></span><span>10 chunks, scanned at once</span></div>
+      <div class="chunks" id="chunks"></div>
+      <div class="xor"><span>chunk 1</span><span>prefix XOR of quote parity →</span><span>chunk 10</span></div>
+    </div>
   </div>
-  <p class="honest"><b>Where yyjson wins,</b> the list says so: writing a tree back out on number-heavy files, building one from documents made of tiny values, and the scalar fallback. The x86 kernels pass every test but only ran under emulation, so no x86 speed is claimed.</p>
-</section>
+</div></section>
 
-<section class="ch use" id="use" data-ch="05 Use">
-  <div class="no"><b>05</b><span>Use it</span></div>
-  <h2>Copy two files.<br><em>Run.</em></h2>
-  <div class="code" id="code"><button id="copy">Copy</button><pre><span class="c"># no dependencies, C++20</span>
-git clone https://github.com/sagarchive/hyperjson
-c++ -std=c++20 -O3 -march=native -I hyperjson demo.cpp
+<section id="numbers"><div class="wrap">
+  <div class="eyebrow">04 · Benchmarks</div>
+  <h2>Measured, losses included.</h2>
+  <p class="sub">Apple M5, best of 15 runs, every library checked to give the same answer. The x86 kernels pass every test but ran only under emulation, so no x86 speed is claimed.</p>
+  <div class="tabs" role="tablist"><button role="tab" aria-selected="true" data-t="lead">Where it leads</button><button role="tab" aria-selected="false" data-t="lose">Where yyjson wins</button></div>
+  <div class="bench" id="bench"></div>
+  <p class="fine">Reproduce: <code>make fetch-real &amp;&amp; make bench-all</code>. GB/s of input, higher is better; the last column is hyperjson against the best other library.</p>
+</div></section>
 
-<span class="c">// demo.cpp</span>
-#include "hyperjson_dom.hpp"
-hyperjson::Document doc;
-doc.parse(R"({"user":{"name":"ann"}})");
-auto name = doc.root()["user"]["name"].as_string();   <span class="c">// "ann"</span></pre></div>
-  <a class="gate" href="https://github.com/sagarchive/hyperjson">Enter</a>
-  <div class="links"><a href="https://github.com/sagarchive/hyperjson#readme">README</a><a href="https://github.com/sagarchive/hyperjson/blob/main/docs/SHOWCASE.md">Presenting this</a><a href="https://github.com/sagarchive/hyperjson/releases/tag/v1.0.0">v1.0.0</a></div>
-</section>
+<section id="code"><div class="wrap">
+  <div class="row">
+    <div class="copy">
+      <div class="eyebrow">05 · Use it</div>
+      <h2>Copy the headers. Include. Done.</h2>
+      <p class="sub">No build system, no dependencies. Pick the instruction set with compiler flags: <code>-march=native</code>, or <code>-mavx2 -mpclmul</code> on x86.</p>
+      <div class="points">
+        <div><span><b>Tree</b>, <b>writer</b>, <b>JSON Patch</b>, <b>in-place editing</b>, <b>streams</b> and <b>struct mapping</b> in separate headers.</span></div>
+        <div><span>A <b>C interface</b> and a <b>Python</b> binding over it.</span></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="code-tabs" role="tablist" id="ctabs"></div>
+      <button class="copybtn" id="ccopy">Copy</button>
+      <pre id="cpre"></pre>
+    </div>
+  </div>
+</div></section>
+
+<section id="verified"><div class="wrap">
+  <div class="eyebrow">06 · Verification</div>
+  <h2>Fast is easy. Correct and fast is the work.</h2>
+  <div class="ver">
+    <div><b>283 / 283</b><span>JSONTestSuite cases right: 95 valid accepted, 188 invalid rejected</span></div>
+    <div><b>215M</b><span>fuzz inputs compared with yyjson under ASan and UBSan, plus a four-parser oracle</span></div>
+    <div><b>100M</b><span>doubles written byte for byte against a reference; 9.7M parsed bit for bit against strtod</span></div>
+    <div><b>z3</b><span>proofs of the stage-1 bit tricks for every 64-bit input</span></div>
+  </div>
+</div></section>
+
+<section class="end"><div class="wrap">
+  <h2>Read the source. Run the numbers yourself.</h2>
+  <div class="cta"><a class="btn solid" href="https://github.com/sagarchive/hyperjson">View on GitHub →</a><a class="btn" href="https://github.com/sagarchive/hyperjson/blob/main/docs/SHOWCASE.md">Presenting it</a></div>
+</div></section>
 </main>
-<footer class="end"><span>Built on Langdale and Lemire, Parsing Gigabytes of JSON per Second, 2019</span><span>Compared against simdjson 3.10.1 and yyjson 0.10.0</span></footer>
-<noscript><style>#loader{display:none}h1 .ln>span{transform:none}.read-p .w{opacity:1}</style></noscript>
+<footer><div class="wrap"><span>hyperjson · built on Langdale and Lemire, <em>Parsing Gigabytes of JSON per Second</em> (2019)</span><span>Compared against simdjson 3.10.1 and yyjson 0.10.0</span></div></footer>
 <script src="app.js"></script>
 </body>
 </html>
