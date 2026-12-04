@@ -115,11 +115,8 @@ int main() {
         assert(fmt(5e-324) == "5e-324" && fmt(123456789012345680000.0) == "123456789012345680000.0" && fmt(0.3) == "0.3");
         assert(fmt(1.0 / 3) == "0.3333333333333333" && fmt(2.0 / 3) == "0.6666666666666666" && fmt(9007199254740993.0) == "9007199254740992.0");
         // every output is valid JSON and round-trips to the same bits
-        for (int i = 0; i < 3000000; ++i) {
-            uint64_t bits = rnd() & 0x7FFFFFFFFFFFFFFFULL;
-            double v;
-            std::memcpy(&v, &bits, 8);
-            if (!std::isfinite(v)) continue;
+        auto check = [&](double v) {
+            if (!std::isfinite(v)) return;
             const std::string s = fmt(v);
             PaddedBuffer buf(s);
             double back = 0;
@@ -141,6 +138,17 @@ int main() {
             while (c.size() > a.size() && c.back() == '0') c.pop_back();
             while (a.size() > c.size() && a.back() == '0') a.pop_back();
             assert(a == c);
+        };
+        auto from_bits = [](uint64_t b) { double v; std::memcpy(&v, &b, 8); return v; };
+        for (int i = 0; i < 3000000; ++i) check(from_bits(rnd() & 0x7FFFFFFFFFFFFFFFULL));
+        // the rarer paths of the shortest-decimal search
+        for (uint64_t bq = 1; bq < 2047; ++bq) check(from_bits(bq << 52));               // powers of two
+        for (uint64_t t = 1; t < 200000; ++t) check(from_bits(t));                       // subnormals
+        for (int i = 0; i < 200000; ++i) check(from_bits((rnd() % (60ULL << 52))));     // below 1e-306
+        for (int i = 0; i < 300000; ++i) {                                               // short decimals
+            char d[40];
+            std::snprintf(d, sizeof d, "%llue%d", static_cast<unsigned long long>(rnd() % 1000000), static_cast<int>(rnd() % 640) - 330);
+            check(std::strtod(d, nullptr));
         }
     });
 
