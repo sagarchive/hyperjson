@@ -30,7 +30,8 @@ class MutDoc;
 
 namespace detail {
 struct OutBuf;
-template <bool Pretty> Error serialize_tape(const Document& d, size_t root, const WriteOptions& opt, OutBuf& out);
+template <bool Pretty, bool Checked = true> Error serialize_tape(const Document& d, size_t root, const WriteOptions& opt, OutBuf& out);
+inline Error write_value(const Document& d, size_t i, const WriteOptions& opt, OutBuf& out);
 
 enum : uint8_t {
     T_NULL = 0, T_FALSE, T_TRUE, T_INT, T_INT64, T_UINT64, T_DOUBLE,
@@ -149,6 +150,9 @@ public:
     std::string to_string(const WriteOptions& opt = {}) const;
     Error write(Writer& w) const;
     Error write_to(std::string& out, const WriteOptions& opt = {}) const;  // out is replaced
+    // Like yyjson_write: a malloc'd, NUL-terminated buffer the caller frees with std::free, or
+    // nullptr on error. No copy into a std::string, so it is the fastest way out.
+    char* write(size_t* len, const WriteOptions& opt = {}, Error* err = nullptr) const;
 
     size_t tape_index() const noexcept { return i_; }
 
@@ -233,7 +237,8 @@ private:
     friend class MutDoc;
     template <bool> friend struct TapeBuilder;
     template <bool Checked> Error build_tape(const char* data, size_t len, const Options& opt);
-    template <bool P> friend Error detail::serialize_tape(const Document&, size_t, const WriteOptions&, detail::OutBuf&);
+    template <bool P, bool C> friend Error detail::serialize_tape(const Document&, size_t, const WriteOptions&, detail::OutBuf&);
+    friend Error detail::write_value(const Document&, size_t, const WriteOptions&, detail::OutBuf&);
 
     void take(Document& o) noexcept {
         owned_ = std::move(o.owned_);
@@ -833,7 +838,9 @@ namespace detail {
 // Walks the tape once. The write cursor and the cursor of the container being written live
 // in locals (a char store aliases everything in memory, so a cursor kept in a struct would be
 // reloaded after every byte); only descending into a child saves state on a stack.
-template <bool Pretty>
+// Checked = false: the caller sized the buffer for the worst case (see kCompactBound), so no
+// element checks for room.
+template <bool Pretty, bool Checked>
 inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& opt, OutBuf& out) {
     const uint64_t* const t = d.tape_;
     auto ld = [&](size_t k) HYPERJSON_LAMBDA_INLINE { return Document::ld(t + k); };  // string words may be rewritten by a lazy decode
@@ -843,8 +850,9 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
     const size_t mult = opt.escape_unicode ? 12 : 6;
     Error status = Error::Ok;
 
-    struct Frame { size_t j, end; bool obj, first; };
-    std::vector<Frame> stack;
+    // The open containers: only each parent's end index is kept. Whether the parent is an object
+    // is in its end word's tag, and after a child the parent is never at its first element.
+    std::vector<size_t> stack;
     stack.reserve(64);
     size_t depth = 0;
 
@@ -852,6 +860,7 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
     char* limit = out.p + out.cap - 64;
     // Room for `need` more bytes at p (the buffer keeps 64 bytes of slack for wide stores).
     auto ensure = [&](size_t need) HYPERJSON_LAMBDA_INLINE -> bool {
+        if constexpr (!Checked) { (void)need; return true; }
         if (HYPERJSON_LIKELY(p + need <= limit)) return true;
         out.n = static_cast<size_t>(p - out.p);
         const bool ok = out.grow(need);
@@ -938,9 +947,11 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
                 if (Pretty && !first) put_newline(depth);
                 *p++ = obj ? '}' : ']';
                 if (stack.empty()) break;
-                const Frame f = stack.back();
+                j = end + 1;
+                end = stack.back();
                 stack.pop_back();
-                j = f.j; end = f.end; obj = f.obj; first = f.first;
+                obj = tag_of(t[end]) == T_OBJ_END;
+                first = false;
                 continue;
             }
             // one element: [separator] [key ':'] value, with room for the worst case up front
@@ -963,9 +974,17 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
                 if (Pretty) *p++ = ' ';
             }
             if (vt == T_OBJ || vt == T_ARR) {
-                stack.push_back({static_cast<size_t>(t[vi] & kPayloadMask) + 1, end, obj, first});  // resume after the child
+                const size_t cend = static_cast<size_t>(t[vi] & kPayloadMask);
+                if (cend == vi + 1) {  // empty: no frame
+                    p[0] = vt == T_OBJ ? '{' : '[';
+                    p[1] = vt == T_OBJ ? '}' : ']';
+                    p += 2;
+                    j = cend + 1;
+                    continue;
+                }
+                stack.push_back(end);
                 *p++ = vt == T_OBJ ? '{' : '[';
-                end = static_cast<size_t>(t[vi] & kPayloadMask);
+                end = cend;
                 j = vi + 1;
                 obj = vt == T_OBJ;
                 first = true;
@@ -981,14 +1000,45 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
 }
 }  // namespace detail
 
+namespace detail {
+// Compact output never exceeds 6 bytes per input byte: a string byte grows at most to a 6-byte
+// \\u escape, a number at most from "1e20" (4 bytes) to "100000000000000000000.0" (23), and
+// every bracket, quote, colon and comma of the output has its own byte in the input. So for
+// inputs up to 32 MB the buffer is sized once and the writer checks nothing per element
+// (untouched pages of the allocation are never faulted in).
+constexpr size_t kCompactBound = 6;
+inline Error write_value(const Document& d, size_t i, const WriteOptions& opt, OutBuf& out) {
+    const size_t len = d.input_len_;
+    if (!opt.indent && len <= (size_t(32) << 20)) {
+        if (!out.room(kCompactBound * len + 64)) return Error::OutOfMemory;
+        return serialize_tape<false, false>(d, i, opt, out);
+    }
+    out.room(len + (opt.indent ? len : 0) + 64);
+    return opt.indent ? serialize_tape<true>(d, i, opt, out) : serialize_tape<false>(d, i, opt, out);
+}
+}  // namespace detail
+
 inline Error Value::write_to(std::string& result, const WriteOptions& opt) const {
     if (!valid()) return Error::TypeMismatch;
     detail::OutBuf out;
-    out.room(doc_->input_len_ + (opt.indent ? doc_->input_len_ : 0) + 64);
-    const Error e = opt.indent ? detail::serialize_tape<true>(*doc_, i_, opt, out) : detail::serialize_tape<false>(*doc_, i_, opt, out);
+    const Error e = detail::write_value(*doc_, i_, opt, out);
     if (e != Error::Ok) return e;
     result.assign(out.p, out.n);
     return Error::Ok;
+}
+
+inline char* Value::write(size_t* len, const WriteOptions& opt, Error* err) const {
+    if (len) *len = 0;
+    if (!valid()) { if (err) *err = Error::TypeMismatch; return nullptr; }
+    detail::OutBuf out;
+    const Error e = detail::write_value(*doc_, i_, opt, out);
+    if (err) *err = e;
+    if (e != Error::Ok) return nullptr;
+    char* p = out.p;
+    p[out.n] = '\0';                // the buffer always has slack
+    if (len) *len = out.n;
+    out.p = nullptr;                  // the caller owns it now
+    return p;
 }
 
 inline std::string Value::to_string(const WriteOptions& opt) const {
