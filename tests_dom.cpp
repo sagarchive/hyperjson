@@ -277,6 +277,45 @@ int main(int argc, char** argv) {
         for (const char* w : worst) { Document x; assert(x.parse(std::string_view(w)) == Error::Ok); assert(x.tape_words() <= std::strlen(w) + 2); }
     });
 
+    RUN_TEST("9. the compact writer's size bound: worst-case expansions, write(&len) matches to_string", {
+        // each of these grows the most per input byte; the writer sizes its buffer once (6 bytes
+        // per input byte) and checks nothing per element, so ASan runs of this test guard the bound
+        std::string big1 = "[", big2 = "[", big3 = "[";
+        for (int i = 0; i < 5000; ++i) { if (i) { big1 += ','; big2 += ','; big3 += ','; } big1 += "1e20"; big2 += "-0"; big3 += "\"\\/\\u00e9\\ud83d\\ude00\""; }
+        big1 += "]"; big2 += "]"; big3 += "]";
+        std::string ctl = "[\"";
+        for (int i = 0; i < 4000; ++i) ctl += static_cast<char>(1 + i % 31);
+        ctl += "\xff\xfe\"]";
+        WriteOptions uni;
+        uni.escape_unicode = true;
+        uni.escape_slash = true;
+        Options lenient;
+        lenient.allow_invalid_unicode = true;
+        lenient.allow_nan_inf = true;
+        WriteOptions nan;
+        nan.allow_nan_inf = true;
+        struct C { std::string text; Options in; WriteOptions out; };
+        const C cases[] = {{big1, {}, {}}, {big2, {}, {}}, {big3, {}, uni}, {ctl, lenient, uni}, {"1e20", {}, {}}, {"-0", {}, {}},
+                           {"[inf,-inf,nan]", lenient, nan}, {"{}", {}, {}}, {"[[],{},[[]],{\"a\":{}}]", {}, {}}, {"\"\"", {}, {}}};
+        for (const C& c : cases) {
+            Document d;
+            assert(d.parse(c.text, c.in) == Error::Ok);
+            const std::string a = d.root().to_string(c.out);
+            size_t len = 0;
+            char* b = d.root().write(&len, c.out);
+            assert(b && len == a.size() && std::memcmp(a.data(), b, len) == 0 && b[len] == '\0');
+            assert(a.size() <= 6 * c.text.size() + 64);
+            std::free(b);
+        }
+        Document d;
+        assert(d.parse("[1e20,\"x\"]") == Error::Ok && d.root().to_string() == "[100000000000000000000.0,\"x\"]");
+        assert(d.root()[1].to_string() == "\"x\"");      // a subtree
+        Value none;
+        Error e = Error::Ok;
+        size_t len = 7;
+        assert(none.write(&len, {}, &e) == nullptr && len == 0 && e == Error::TypeMismatch);
+    });
+
     std::cout << "\nALL " << g_passed << " TESTS PASSED!\n";
     return 0;
 }

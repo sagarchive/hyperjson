@@ -82,12 +82,13 @@ int main(int argc, char** argv) {
         yyjson_doc* yd = yyjson_read(raw.data(), raw.size(), 0);
         simdjson::dom::element se;
         sj_parser.parse(sj_text).get(se);
-        const double w_hj = best_gbps(n, [&] { return hd.to_string().size(); });
+        // both sides return a malloc'd buffer (hyperjson's write(&len) mirrors yyjson_write)
+        const double w_hj = best_gbps(n, [&] { size_t len = 0; char* s = hd.root().write(&len); std::free(s); return len; });
         const double w_yy = best_gbps(n, [&] { size_t len = 0; char* s = yyjson_write(yd, 0, &len); std::free(s); return len; });
         const double w_sj = best_gbps(n, [&] { return simdjson::to_string(se).size(); });
         hyperjson::WriteOptions pp;
         pp.indent = 4;
-        const double pr_hj = best_gbps(n, [&] { return hd.to_string(pp).size(); });
+        const double pr_hj = best_gbps(n, [&] { size_t len = 0; char* s = hd.root().write(&len, pp); std::free(s); return len; });
         const double pr_yy = best_gbps(n, [&] { size_t len = 0; char* s = yyjson_write(yd, YYJSON_WRITE_PRETTY, &len); std::free(s); return len; });
         std::printf("%-30s | %5.2f %6.2f %7.2f %6.2f %5.2f | %5.2f %5.2f %5.2f | %5.2f %5.2f | %.2f\n", name.c_str(), p_hj, p_hj_ip, p_yy, p_yy_is, p_sj,
                     w_hj, w_yy, w_sj, pr_hj, pr_yy, double(hd.tape_words() * 8) / double(n));
