@@ -86,7 +86,7 @@ constexpr Field<C, M> make_field(const char* name, M C::*ptr) { return {name, pt
 
 // Registers the members of T (a struct or class with accessible data members). Put it in T's namespace.
 #define HYPERJSON_FIELDS(T, ...) \
-    inline auto hyperjson_fields(const T*) { return std::make_tuple(HJ_MAP(HJ_FIELD, T, __VA_ARGS__)); }
+    constexpr auto hyperjson_fields(const T*) { return std::make_tuple(HJ_MAP(HJ_FIELD, T, __VA_ARGS__)); }
 
 namespace detail {
 
@@ -173,7 +173,7 @@ Error read_value(const Value& v, T& out, const SerdeOptions& so) {
         return Error::Ok;
     } else if constexpr (Registered<T>) {
         if (!v.is_object()) return Error::TypeMismatch;
-        static const auto fields = hyperjson_fields(static_cast<const T*>(nullptr));
+        constexpr auto fields = hyperjson_fields(static_cast<const T*>(nullptr));
         constexpr size_t N = std::tuple_size_v<std::remove_const_t<decltype(fields)>>;
         uint64_t seen = 0;
         for (Member m : v.object()) {
@@ -432,17 +432,21 @@ struct MapFrame {
 };
 template <class T>
 struct StructFrame {
-    static const auto& fields() { static const auto f = hyperjson_fields(static_cast<const T*>(nullptr)); return f; }
-    static constexpr size_t N = std::tuple_size_v<std::remove_cvref_t<decltype(hyperjson_fields(static_cast<const T*>(nullptr)))>>;
-    static const std::array<FieldName, N>& names() {
-        static const std::array<FieldName, N> a = []<size_t... I>(std::index_sequence<I...>) {
-            std::array<FieldName, N> r{};
-            ((r[I].n = std::strlen(std::get<I>(fields()).name), r[I].full = std::get<I>(fields()).name,
-              r[I].n < sizeof r[I].b ? (void)std::memcpy(r[I].b, std::get<I>(fields()).name, r[I].n) : (void)0), ...);
-            return r;
-        }(std::make_index_sequence<N>{});
-        return a;
-    }
+    // Compile-time tables: no function-local statics, so no thread-safe init guard per access.
+    static constexpr auto kFields = hyperjson_fields(static_cast<const T*>(nullptr));
+    static constexpr const auto& fields() { return kFields; }
+    static constexpr size_t N = std::tuple_size_v<std::remove_cvref_t<decltype(kFields)>>;
+    static constexpr std::array<FieldName, N> kNames = []<size_t... I>(std::index_sequence<I...>) {
+        std::array<FieldName, N> r{};
+        auto one = [](FieldName& f, const char* name) {
+            f.full = name;
+            while (name[f.n]) ++f.n;
+            if (f.n < sizeof f.b) for (size_t i = 0; i < f.n; ++i) f.b[i] = name[i];
+        };
+        (one(r[I], std::get<I>(kFields).name), ...);
+        return r;
+    }(std::make_index_sequence<N>{});
+    static constexpr const std::array<FieldName, N>& names() { return kNames; }
     static Error key(Frame& f, std::string_view k, Fused& fu) {
         const auto& nm = names();
         size_t idx = N;
