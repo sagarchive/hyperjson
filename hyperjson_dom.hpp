@@ -955,16 +955,15 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
                 continue;
             }
             // one element: [separator] [key ':'] value, with room for the worst case up front
-            size_t vi = j;
-            size_t need = 16 + (Pretty ? (depth + 1) * indent : 0);
-            if (obj) {
-                need += string_bound(j);
-                const uint8_t kt = tag_of(ld(j));
-                vi = j + (wide_tag(kt) ? 2 : 1);
-            }
+            const uint64_t kw = obj ? ld(j) : 0;
+            const size_t vi = obj ? j + (wide_tag(tag_of(kw)) ? 2 : 1) : j;
             const uint8_t vt = tag_of(ld(vi));
-            if (vt >= T_STR && vt <= T_STRP) need += string_bound(vi); else need += 64;
-            if (HYPERJSON_UNLIKELY(!ensure(need))) return Error::OutOfMemory;
+            if constexpr (Checked) {
+                size_t need = 16 + (Pretty ? (depth + 1) * indent : 0);
+                if (obj) need += string_bound(j);
+                if (vt >= T_STR && vt <= T_STRP) need += string_bound(vi); else need += 64;
+                if (HYPERJSON_UNLIKELY(!ensure(need))) return Error::OutOfMemory;
+            }
             if (!first) *p++ = ',';
             first = false;
             if (Pretty) put_newline(depth);
