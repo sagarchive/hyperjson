@@ -135,7 +135,7 @@ Building a tree used to be the weakest part. Escaped strings were decoded eagerl
 
 **Ceiling.** A plain SIMD read of 256 MB runs at 76.5 GB/s on one core and 134 GB/s on ten. The all-core extract reaches half of the second figure.
 
-**What is not measured here.** The AVX2, AVX-512 and SSE4.2 kernels were developed on an ARM machine. GitHub Actions now runs the suites on real hardware: Linux x86-64 with GCC 13, the SSE4.2 and AVX2 tiers with real instructions, Windows with clang-cl through CMake and CTest, and big-endian s390x under QEMU all pass. AVX-512 has passed only under [SIMDe](https://github.com/simd-everywhere/simde) emulation so far, and the MSVC builds are still being fixed. No x86 throughput number appears in this file: shared CI runners are too noisy to benchmark on.
+**What is not measured here.** The AVX2, AVX-512 and SSE4.2 kernels were developed on an ARM machine. GitHub Actions runs every suite on real hardware and all of it passes: Linux x86-64 (GCC 13 and Clang 18, with ASan and UBSan), Linux ARM64, the SSE4.2, AVX2 and AVX-512 tiers with real instructions, Windows with MSVC (x64 SSE, x64 AVX2, ARM64) and clang-cl through CMake and CTest, big-endian s390x under QEMU, the fuzzers and the z3 proofs. No x86 throughput number appears in this file: shared CI runners are too noisy to benchmark on.
 
 Reproduce: `make fetch-real && make bench-all` (needs a C compiler and `python3`; `make rs-bench` needs cargo).
 
@@ -259,7 +259,7 @@ make coverage CXX=/opt/homebrew/opt/llvm/bin/clang++
 make bench-all
 ```
 
-With CMake: `-DHYPERJSON_BUILD_TESTS=ON -DHYPERJSON_MARCH="-march=native"` builds and registers the suites; `install` provides `find_package(hyperjson)` and `hyperjson.pc`. Skeletons for vcpkg and Conan are in `packaging/`; those two have not been run. The CMake build runs in CI on Windows.
+With CMake: `-DHYPERJSON_BUILD_TESTS=ON -DHYPERJSON_MARCH="-march=native"` builds and registers the suites; `install` provides `find_package(hyperjson)` and `hyperjson.pc`. Skeletons for vcpkg and Conan are in `packaging/`; those two have not been run. The CMake build runs in CI on Windows (MSVC and clang-cl).
 
 ## Files
 
