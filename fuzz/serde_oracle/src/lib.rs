@@ -11,9 +11,22 @@ pub extern "C" fn serde_json_valid(ptr: *const u8, len: usize) -> i32 {
     match serde_json::Value::deserialize(&mut de) {
         Ok(v) => {
             let ok = i32::from(de.end().is_ok());
-            std::mem::forget(v); // dropping a very deep Value recurses; the process is short-lived
+            drop_flat(v);
             ok
         }
         Err(_) => 0,
+    }
+}
+
+/// Drops a Value without recursion (the default drop recurses once per level, and fuzz inputs
+/// nest deeper than the stack allows): children are moved to a list before their parent goes.
+fn drop_flat(v: serde_json::Value) {
+    let mut stack = vec![v];
+    while let Some(v) = stack.pop() {
+        match v {
+            serde_json::Value::Array(a) => stack.extend(a),
+            serde_json::Value::Object(m) => stack.extend(m.into_iter().map(|(_, v)| v)),
+            _ => {}
+        }
     }
 }
