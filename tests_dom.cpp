@@ -317,6 +317,43 @@ int main(int argc, char** argv) {
         assert(none.write(&len, {}, &e) == nullptr && len == 0 && e == Error::TypeMismatch);
     });
 
+    RUN_TEST("10. original_numbers: every corpus file without escapes writes back as its minified input", {
+        size_t files = 0;
+        for (const char* sub : {"", "/gen"}) {
+            std::error_code ec;
+            for (auto& e : std::filesystem::directory_iterator(datadir + sub, ec)) {
+                if (e.path().extension() != ".json") continue;
+                std::ifstream f(e.path(), std::ios::binary);
+                std::stringstream ss;
+                ss << f.rdbuf();
+                const std::string raw = ss.str();
+                if (raw.find('\\') != std::string::npos) continue;   // escapes are rewritten in canonical form
+                Document d;
+                assert(d.parse(raw) == Error::Ok);
+                WriteOptions o;
+                o.original_numbers = true;
+                Parser mp;
+                std::string mini(raw.size(), '\0');
+                size_t ml = 0;
+                assert(mp.minify(raw.data(), raw.size(), mini.data(), ml) == Error::Ok);
+                mini.resize(ml);
+                assert(d.root().to_string(o) == mini);
+                ++files;
+            }
+        }
+        // a number right before each terminator, and at the very end of the input
+        for (const char* j : {"[1,-0.5e+10]", "{\"a\":12345678901234567890}", "[1.25 ,2\t,3\n]", "-1.5e-300", "7"}) {
+            Document d;
+            assert(d.parse(j) == Error::Ok);
+            WriteOptions o;
+            o.original_numbers = true;
+            std::string want;
+            for (const char* c = j; *c; ++c) if (*c != ' ' && *c != '\t' && *c != '\n') want += *c;
+            assert(d.root().to_string(o) == want);
+        }
+        assert(files >= 10);
+    });
+
     std::cout << "\nALL " << g_passed << " TESTS PASSED!\n";
     return 0;
 }
