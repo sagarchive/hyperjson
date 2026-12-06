@@ -86,11 +86,11 @@ jobs:
           distro: ubuntu22.04
           install: apt-get update -q && apt-get install -y -q gcc-12 g++-12 make
           run: |
-            for t in tests_hyperjson tests_write tests_dom tests_stream tests_serde; do
-              g++-12 -O1 -std=c++20 -DHYPERJSON_FORCE_SCALAR -Ithird_party $t.cpp third_party/yyjson.c -o $t 2>/dev/null || \
-              (gcc-12 -O1 -c third_party/yyjson.c -o yy.o && g++-12 -O1 -std=c++20 -DHYPERJSON_FORCE_SCALAR -Ithird_party $t.cpp yy.o -o $t)
+            gcc-12 -O1 -c third_party/yyjson.c -o yy.o
+            for t in core write dom stream serde; do
+              g++-12 -O1 -std=c++20 -DHYPERJSON_FORCE_SCALAR -Iinclude -Ithird_party tests/$t.cpp yy.o -o test_$t || exit 1
             done
-            ./tests_hyperjson && ./tests_write && ./tests_dom data && ./tests_stream data third_party/jsontestsuite && ./tests_serde
+            ./test_core && ./test_write && ./test_dom data && ./test_stream data third_party/jsontestsuite && ./test_serde
 
   fuzz:
     runs-on: ubuntu-24.04

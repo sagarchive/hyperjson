@@ -1,10 +1,10 @@
 /**
- * tests_stream.cpp — parse_sax_many, parse_ndjson_parallel and PushParser.
+ * tests/stream.cpp — parse_sax_many, parse_ndjson_parallel and PushParser.
  * The PushParser must produce the same events as parse_sax however the input is cut.
  *   build: make test-stream
  */
 #undef NDEBUG  // the checks are asserts with side effects: keep them in release builds
-#include "hyperjson_stream.hpp"
+#include "hyperjson/hyperjson_stream.hpp"
 
 #include <cassert>
 #include <filesystem>

@@ -1,10 +1,10 @@
 /**
- * tests_big.cpp — documents larger than 4 GiB (opt-in: needs ~5 GB of RAM, `make test-big`).
+ * tests/big.cpp — documents larger than 4 GiB (opt-in: needs ~5 GB of RAM, `make test-big`).
  * Offsets past 2^32 must work in every entry point; simdjson stops at 4 GiB.
  */
 #undef NDEBUG  // the checks are asserts with side effects: keep them in release builds
-#include "hyperjson.hpp"
-#include "hyperjson_parallel.hpp"
+#include "hyperjson/hyperjson.hpp"
+#include "hyperjson/hyperjson_parallel.hpp"
 #include <cassert>
 #include <chrono>
 #include <cstdio>

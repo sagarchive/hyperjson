@@ -1,5 +1,5 @@
 /**
- * bench_dom.cpp — tree building and serialization: hyperjson Document vs yyjson vs simdjson's
+ * bench/dom.cpp — tree building and serialization: hyperjson Document vs yyjson vs simdjson's
  * DOM, on the corpus files.
  *
  *   parse   JSON text -> tree (best of 15 x ~20 ms). hyperjson and yyjson get the text as a
@@ -9,8 +9,8 @@
  *   write   tree -> compact JSON text.
  *   pretty  tree -> JSON text indented by 4 spaces.
  */
-#include "hyperjson.hpp"
-#include "hyperjson_dom.hpp"
+#include "hyperjson/hyperjson.hpp"
+#include "hyperjson/hyperjson_dom.hpp"
 #include "simdjson.h"
 #include "yyjson.h"
 

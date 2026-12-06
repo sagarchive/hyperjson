@@ -1,5 +1,5 @@
 /**
- * bench_hyperjson.cpp — 9-workload (14-row) benchmark & verification suite
+ * bench/kernels.cpp — 9-workload (14-row) benchmark & verification suite
  *
  * Head-to-head against a single hand-written baseline:
  *   - simdjson-style AVX-512 "icelake" 2-stage (64B ZMM + 8-way unrolled uint32_t tape),
@@ -12,10 +12,10 @@
  * Timing columns show min-of-5 batches with the median of the 5 in parentheses.
  *
  * Build & run:
- *   g++ -O3 -march=native -std=c++20 bench_hyperjson.cpp -o bench_hyperjson && ./bench_hyperjson
+ *   make bench   (build/bench_kernels)
  */
 
-#include "hyperjson.hpp"
+#include "hyperjson/hyperjson.hpp"
 #include <iostream>
 #include <iomanip>
 #include <chrono>

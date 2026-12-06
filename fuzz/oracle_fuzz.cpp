@@ -3,7 +3,7 @@
  * serde_json (Rust, linked as a static library from fuzz/serde_oracle).
  * Known, deliberate differences are listed in the checks below; anything else aborts.
  */
-#include "hyperjson.hpp"
+#include "hyperjson/hyperjson.hpp"
 #include "simdjson.h"
 #include "yyjson.h"
 #include <cstdio>

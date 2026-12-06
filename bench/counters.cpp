@@ -1,8 +1,8 @@
 /**
- * bench_counters.cpp — hardware counters per operation, hyperjson vs yyjson, split by stage.
+ * bench/counters.cpp — hardware counters per operation, hyperjson vs yyjson, split by stage.
  *
- *   make bench_counters && ./bench_counters data out.csv <build-label> [reps-of-7]
- *   macOS: counters need root (Apple's private kperf interface): sudo ./bench_counters ...
+ *   make bench-counters && build/bench_counters data out.csv <build-label> [rounds]
+ *   macOS: counters need root (Apple's private kperf interface): sudo build/bench_counters ...
  *          Without root it still reports time.
  *   Linux: perf_event_open; needs kernel.perf_event_paranoid <= 2 (user-space events).
  *   HJ_ONLY="tiny_objects.json parse:dom" runs only the operations whose "workload op" contains it.
@@ -20,8 +20,8 @@
  * The SAX event count of each file is reported too, so costs can be read per event.
  * CSV: platform,build,workload,op,metric,per_op,bytes,events
  */
-#include "hyperjson_dom.hpp"
-#include "hyperjson_serde.hpp"
+#include "hyperjson/hyperjson_dom.hpp"
+#include "hyperjson/hyperjson_serde.hpp"
 #include "yyjson.h"
 
 #include <algorithm>

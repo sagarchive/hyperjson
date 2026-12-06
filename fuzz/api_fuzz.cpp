@@ -7,11 +7,11 @@
  *   - the Editor replacing the root with the input yields the input (and an edit round trip stays valid)
  * For every input: the Document, the PushParser and parse_sax agree on valid versus invalid.
  */
-#include "hyperjson.hpp"
-#include "hyperjson_dom.hpp"
-#include "hyperjson_edit.hpp"
-#include "hyperjson_mut.hpp"
-#include "hyperjson_stream.hpp"
+#include "hyperjson/hyperjson.hpp"
+#include "hyperjson/hyperjson_dom.hpp"
+#include "hyperjson/hyperjson_edit.hpp"
+#include "hyperjson/hyperjson_mut.hpp"
+#include "hyperjson/hyperjson_stream.hpp"
 #include "yy_same.hpp"
 #include <cstdio>
 #include <cstdlib>

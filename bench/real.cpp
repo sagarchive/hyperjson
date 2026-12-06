@@ -1,5 +1,5 @@
 /**
- * bench_real.cpp — hyperjson vs the real simdjson (On-Demand) and yyjson, on the standard
+ * bench/real.cpp — hyperjson vs the real simdjson (On-Demand) and yyjson, on the standard
  * corpora (twitter.json, canada.json, citm_catalog.json). Runs on any CPU.
  *
  * Every library must produce the same result before its time is shown; a mismatch is
@@ -10,8 +10,8 @@
  *   query — twitter.json only: sum of statuses[*].retweet_count.
  */
 
-#include "hyperjson.hpp"
-#include "hyperjson_parallel.hpp"
+#include "hyperjson/hyperjson.hpp"
+#include "hyperjson/hyperjson_parallel.hpp"
 #include "simdjson.h"
 #include "yyjson.h"
 

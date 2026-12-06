@@ -1,9 +1,9 @@
 /**
- * conformance.cpp — runs JSONTestSuite (nst/JSONTestSuite, test_parsing/) through
+ * tests/conformance.cpp — runs JSONTestSuite (nst/JSONTestSuite, test_parsing/) through
  * hyperjson::validate(): y_* must be accepted, n_* rejected; i_* are reported only.
  * Build/run: make conformance   (after `make fetch-real`, which also fetches the suite)
  */
-#include "hyperjson.hpp"
+#include "hyperjson/hyperjson.hpp"
 #include <cstdio>
 #include <filesystem>
 #include <fstream>

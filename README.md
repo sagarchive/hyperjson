@@ -35,10 +35,10 @@ Instruction sets: ARM64 NEON, x86-64 AVX-512, AVX2 and SSE4.2, and a portable sc
 
 ## Quick start
 
-Copy the headers you need next to your code, or use CMake (`find_package(hyperjson)` after `install`, or `add_subdirectory`) and link `hyperjson::hyperjson`. It needs a C++20 compiler.
+The library is the headers in `include/hyperjson/`. Add `include/` to your include path, or use CMake (`find_package(hyperjson)` after `install`, or `add_subdirectory`) and link `hyperjson::hyperjson`. It needs a C++20 compiler.
 
 ```cpp
-#include "hyperjson_dom.hpp"
+#include <hyperjson/hyperjson_dom.hpp>
 #include <iostream>
 
 int main() {
@@ -50,7 +50,7 @@ int main() {
 ```
 
 ```bash
-c++ -std=c++20 -O3 -march=native app.cpp -o app
+c++ -std=c++20 -O3 -march=native -Ihyperjson/include app.cpp -o app
 ```
 
 | You want to | Use | Header |
@@ -67,7 +67,7 @@ c++ -std=c++20 -O3 -march=native app.cpp -o app
 
 ## Where it stands against simdjson, yyjson and sonic-rs
 
-The tree-building, serializing and struct-mapping comparisons with yyjson are measured as paired samples with bootstrap confidence intervals by `make bench-paired`; the full table, with every losing workload, is in [PERFORMANCE_REPORT.md](PERFORMANCE_REPORT.md), and the analysis behind it in [BOTTLENECK_REPORT.md](BOTTLENECK_REPORT.md).
+The tree-building, serializing and struct-mapping comparisons with yyjson are measured as paired samples with bootstrap confidence intervals by `make bench-paired`; the full table, with every losing workload, is in [docs/performance/PERFORMANCE_REPORT.md](docs/performance/PERFORMANCE_REPORT.md), the analysis behind it in [BOTTLENECK_REPORT.md](docs/performance/BOTTLENECK_REPORT.md), and the statistical method in [BENCHMARK_METHODOLOGY.md](docs/performance/BENCHMARK_METHODOLOGY.md).
 
 All numbers: Apple M5 (NEON), Apple clang, `-O3 -march=native`, best of 15 samples of about 20 ms. Higher is better. Every library must produce the same count and sum as yyjson on the walk and extract rows, or the row prints `MISMATCH`.
 
@@ -131,7 +131,7 @@ All numbers: Apple M5 (NEON), Apple clang, `-O3 -march=native`, best of 15 sampl
 
 Building a tree used to be the weakest part. Escaped strings were decoded eagerly into a growing buffer; they are now left in place and decoded on first read, and the tape is sized once for the worst case so no store checks capacity. That moved gsoc-2018 from 3.6 to 7.9 GB/s and github_events from 4.4 to 6.2. Token-dense documents (many tiny values per byte) are still 25% slower than yyjson. Serializing wins on text-heavy documents and is behind on documents made mostly of numbers. Doubles are printed with Dragonbox now (8.6 to 12.5 ns a double across mesh, marine_ik and canada, down from 10.5 to 16.4 ns with Schubfach), which closed part of that gap. Where the input text may be kept as written, `WriteOptions::original_numbers` copies each number's text instead, which is level with or ahead of yyjson's raw-number mode.
 
-¹ sonic-rs is run by `bench_rs/` on the same inputs; those cells come from an earlier run, and it was not run on the 40 MB input or on the later tree, edit, stream and small-message benchmarks.
+¹ sonic-rs is run by `bench/rust/` (`make rs-bench`) on the same inputs; those cells come from an earlier run, and it was not run on the 40 MB input or on the later tree, edit, stream and small-message benchmarks.
 ² `iterate_many` is simdjson's own NDJSON reader (it runs stage 1 on one helper thread); the yyjson row is a single-threaded loop. Neither was given a multi-core splitter, since neither ships one.
 ³ `from_json` reads straight from the parser's events in one pass, with no tree. Flat structs (members that are bools, numbers, strings or optionals of them) and vectors of them use a reader specialized at compile time; a hand-written visitor on the same parser reaches 2.9 GB/s here, so the remaining gap is in the generic code. A recursive-descent reader that skips stage 1 was also built and measured at 1.45 GB/s, slower than going through the SIMD parser.
 ⁴ `WriteOptions::original_numbers`: each parsed number is written as its input text (round-trip equal, not the shortest form). The yyjson column uses its equivalent, `YYJSON_READ_NUMBER_AS_RAW`.
@@ -154,7 +154,7 @@ Reproduce: `make fetch-real && make bench-all` (needs a C compiler and `python3`
 | Streams | `hyperjson_stream.hpp` | Many documents in one buffer, multi-core NDJSON, a push parser fed in arbitrary chunks |
 | Lenient input | `Options` | Comments, trailing commas, NaN and Infinity, invalid UTF-8 in strings; off by default and free when off |
 | Struct mapping | `hyperjson_serde.hpp` | `HYPERJSON_FIELDS(T, a, b)`; `from_json`, `to_json` |
-| C interface | `hyperjson_c.h`, `hyperjson_c.cpp` | Shared library; the Python binding uses it |
+| C interface | `hyperjson_c.h`, `src/hyperjson_c.cpp` | Shared library; the Python binding uses it |
 | Python | `bindings/python/hyperjson.py` | ctypes over the C library: `parse`, `loads`, `edit`, `validate` |
 
 Not available: WebAssembly (no wasm toolchain was available to test one), `STOP_WHEN_DONE`-style partial parsing, runtime CPU dispatch.
@@ -162,8 +162,8 @@ Not available: WebAssembly (no wasm toolchain was available to test one), `STOP_
 ## Examples
 
 ```cpp
-#include "hyperjson_dom.hpp"
-#include "hyperjson_serde.hpp"
+#include <hyperjson/hyperjson_dom.hpp>
+#include <hyperjson/hyperjson_serde.hpp>
 
 hyperjson::Document doc;
 if (doc.parse(text) == hyperjson::Error::Ok) {
@@ -260,22 +260,28 @@ make conformance exhaustive prove
 make fuzz-standalone fuzz-oracle      # fuzz-oracle needs cargo
 make coverage CXX=/opt/homebrew/opt/llvm/bin/clang++
 make bench-all
+make bench-paired          # the paired hyperjson/yyjson comparison behind the tables (about 25 min)
 ```
+
+Every binary is written to `build/`.
 
 With CMake: `-DHYPERJSON_BUILD_TESTS=ON -DHYPERJSON_MARCH="-march=native"` builds and registers the suites; `install` provides `find_package(hyperjson)` and `hyperjson.pc`. Skeletons for vcpkg and Conan are in `packaging/`; those two have not been run. The CMake build runs in CI on Windows (MSVC and clang-cl).
 
-## Files
+## Repository layout
 
-| File | Purpose |
+| Path | Contents |
 | --- | --- |
-| `hyperjson.hpp` | Core: ISA kernels, validation, SAX, queries, numbers, options |
-| `hyperjson_parallel.hpp`, `_dom.hpp`, `_write.hpp`, `_mut.hpp`, `_edit.hpp`, `_stream.hpp`, `_serde.hpp` | The optional parts listed above |
-| `hyperjson_c.h`, `hyperjson_c.cpp`, `bindings/python/` | C interface and Python binding |
-| `tests_*.cpp`, `tests_c.c`, `conformance.cpp` | Test suites; `tests_big.cpp` (documents over 4 GiB) needs about 5 GB of RAM |
+| `include/hyperjson/` | The library. `hyperjson.hpp` is the core (ISA kernels, validation, SAX, queries, numbers, options); `hyperjson_parallel.hpp`, `_dom.hpp`, `_write.hpp`, `_mut.hpp`, `_edit.hpp`, `_stream.hpp` and `_serde.hpp` are the optional parts listed above; `hyperjson_c.h` is the C interface |
+| `src/` | The C interface's implementation, built as a shared library by `make lib` |
+| `bindings/python/` | Python binding over the C interface |
+| `tests/` | Test suites, JSONTestSuite conformance, the C interface test; `tests/big.cpp` (documents over 4 GiB) needs about 5 GB of RAM |
+| `fuzz/` | Fuzz targets, the standalone driver, the serde_json oracle (Rust) |
 | `proofs/` | z3 proofs and exhaustive checks |
-| `fuzz/` | Fuzz targets, the standalone driver, the serde_json oracle (Rust), 29,741 seed inputs |
-| `bench_*.cpp`, `bench/gen_corpora.py`, `bench_rs/` | Benchmarks and generated corpora |
-| `tools/gen_dtoa_table.py` | Checks the double-printing powers of ten and generates the last 18 |
-| `CMakeLists.txt`, `hyperjson.pc.in`, `cmake/`, `packaging/`, `.github/workflows/` | Build and packaging files, unrun |
+| `bench/` | Benchmarks, the generated corpora script, the sonic-rs comparison (`bench/rust/`) and raw results (`bench/results/`) |
+| `tools/` | Benchmark statistics and metadata, the double-printing table generator |
+| `docs/` | The project site (GitHub Pages) and the performance reports (`docs/performance/`) |
+| `cmake/`, `packaging/`, `.github/workflows/` | CMake package files, vcpkg and Conan skeletons, CI |
 
-The repository has no LICENSE file yet.
+## License
+
+MIT, see [LICENSE](LICENSE).

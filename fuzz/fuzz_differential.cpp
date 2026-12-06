@@ -7,8 +7,8 @@
  *     boundaries) must return the same error and the same hits, in order, as the serial scan.
  * Build/run: make fuzz   (needs a clang with libFuzzer, e.g. Homebrew llvm)
  */
-#include "hyperjson.hpp"
-#include "hyperjson_parallel.hpp"
+#include "hyperjson/hyperjson.hpp"
+#include "hyperjson/hyperjson_parallel.hpp"
 #include <string_view>
 #include <vector>
 #include "yyjson.h"

@@ -186,7 +186,7 @@ if (typeof document !== 'undefined') (function () {
 
   // ---------------------------------------------------------------- 05 code
   const SNIP = {
-    'Tree': `#include "hyperjson_dom.hpp"
+    'Tree': `#include <hyperjson/hyperjson_dom.hpp>
 
 hyperjson::Document doc;
 if (doc.parse(text) == hyperjson::Error::Ok) {
@@ -197,7 +197,7 @@ if (doc.parse(text) == hyperjson::Error::Ok) {
 }
 // where and why it failed: offset, line, column
 hyperjson::ErrorInfo e = hyperjson::explain(text);`,
-    'Extract': `#include "hyperjson.hpp"
+    'Extract': `#include <hyperjson/hyperjson.hpp>
 
 // every value of a key at any depth, in one pass, no tree
 hyperjson::PaddedBuffer buf(text);
@@ -208,7 +208,7 @@ parser.fused_for_each_field(buf, "retweet_count", [&](const char* v) {
     hyperjson::detail::parse_u64_fast(v, x);
     sum += x;
 });`,
-    'Structs': `#include "hyperjson_serde.hpp"
+    'Structs': `#include <hyperjson/hyperjson_serde.hpp>
 
 struct User { int64_t id; std::string name; std::optional<std::string> email; };
 HYPERJSON_FIELDS(User, id, name, email)
@@ -217,7 +217,7 @@ User u;
 // unknown members are skipped
 hyperjson::from_json(R"({"id":1,"name":"ann","x":[1]})", u);
 std::string s = hyperjson::to_json(u);`,
-    'Edit': `#include "hyperjson_edit.hpp"
+    'Edit': `#include <hyperjson/hyperjson_edit.hpp>
 
 // change one value; every other byte of the text stays as it was
 hyperjson::Editor ed;

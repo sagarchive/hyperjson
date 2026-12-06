@@ -2,5 +2,7 @@
   "name": "hyperjson",
   "version": "1.0.0",
   "description": "SIMD JSON for C++20: validation, parsing, tree, writer, editing, streams and struct mapping in headers.",
+  "homepage": "https://github.com/sagarchive/hyperjson",
+  "license": "MIT",
   "supports": "!(uwp | arm32)"
 }

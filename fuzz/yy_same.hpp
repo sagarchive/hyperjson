@@ -1,6 +1,6 @@
 #pragma once
 // Structural equality of a hyperjson tree and a yyjson tree, for the differential fuzz targets.
-#include "hyperjson_dom.hpp"
+#include "hyperjson/hyperjson_dom.hpp"
 #include "yyjson.h"
 #include <cmath>
 namespace fuzz {

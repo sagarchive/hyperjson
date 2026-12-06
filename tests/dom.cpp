@@ -1,11 +1,11 @@
 /**
- * tests_dom.cpp — the tree: access, iteration, JSON Pointer, hash index, serialization, and a
+ * tests/dom.cpp — the tree: access, iteration, JSON Pointer, hash index, serialization, and a
  * structural comparison with yyjson on every corpus file.
  *   build: make test-dom
  */
 #undef NDEBUG  // the checks are asserts with side effects: keep them in release builds
-#include "hyperjson.hpp"
-#include "hyperjson_dom.hpp"
+#include "hyperjson/hyperjson.hpp"
+#include "hyperjson/hyperjson_dom.hpp"
 #include "yyjson.h"
 
 #include <cassert>

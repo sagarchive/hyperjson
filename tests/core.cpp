@@ -1,13 +1,13 @@
 /**
- * tests_hyperjson.cpp — Exhaustive RFC 8259 & RFC 3629 UTF-8 Correctness Suite
+ * tests/core.cpp — Exhaustive RFC 8259 & RFC 3629 UTF-8 Correctness Suite
  *
  * Build & run:
- *   g++ -O3 -march=native -std=c++20 -Wall -Wextra tests_hyperjson.cpp -o tests_hyperjson && ./tests_hyperjson
+ *   make test   (build/test_core)
  */
 
 #undef NDEBUG  // the checks are asserts with side effects: keep them in release builds
-#include "hyperjson.hpp"
-#include "hyperjson_dom.hpp"
+#include "hyperjson/hyperjson.hpp"
+#include "hyperjson/hyperjson_dom.hpp"
 #if defined(__unix__) || defined(__APPLE__)
 #include <sys/mman.h>
 #include <unistd.h>

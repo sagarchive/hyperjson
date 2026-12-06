@@ -1,11 +1,11 @@
 name: counters
-# Hardware counters for the paired workloads on GitHub's Linux runners (bench_counters.cpp).
+# Hardware counters for the paired workloads on GitHub's Linux runners (bench/counters.cpp).
 # First records whether the runner exposes a PMU at all; every result is an artifact.
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [bench_counters.cpp, .github/workflows/counters.yml]
+    paths: [bench/counters.cpp, .github/workflows/counters.yml]
 
 jobs:
   counters:
@@ -43,8 +43,8 @@ jobs:
           sha256sum data/gen/records.json data/gen/tiny_objects.json data/gen/strings_escape_heavy.json data/*.json > out/fixtures.sha256
       - name: Build
         run: |
-          make CXX=g++-13 CC=gcc-13 yyjson.o
-          B="g++-13 -O3 -std=c++20 -g -Ithird_party bench_counters.cpp yyjson.o"
+          make CXX=g++-13 CC=gcc-13 build/yyjson.o
+          B="g++-13 -O3 -std=c++20 -g -Iinclude -Ithird_party bench/counters.cpp build/yyjson.o"
           $B -march=native -o bc_native
           $B -DHYPERJSON_FORCE_SCALAR -o bc_scalar
           if [ "$(uname -m)" = x86_64 ]; then

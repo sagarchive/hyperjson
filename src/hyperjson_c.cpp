@@ -1,7 +1,7 @@
 // The C interface: a thin layer over Document, Editor and explain().
-#include "hyperjson_c.h"
-#include "hyperjson_dom.hpp"
-#include "hyperjson_edit.hpp"
+#include "hyperjson/hyperjson_c.h"
+#include "hyperjson/hyperjson_dom.hpp"
+#include "hyperjson/hyperjson_edit.hpp"
 
 #include <cstdlib>
 #include <cstring>

@@ -1,11 +1,11 @@
 /**
- * bench_mem.cpp — peak memory of one parse, one library per process (so the numbers do not mix):
+ * bench/mem.cpp — peak memory of one parse, one library per process (so the numbers do not mix):
  *   bench_mem <lib> <file>      lib: base | hj-dom | hj-sax | yyjson | simdjson-dom | simdjson-od
  * Prints the peak resident set size in MB; the shell script in `make bench-mem` subtracts the
  * "base" run, which only holds the input.
  */
-#include "hyperjson.hpp"
-#include "hyperjson_dom.hpp"
+#include "hyperjson/hyperjson.hpp"
+#include "hyperjson/hyperjson_dom.hpp"
 #include "simdjson.h"
 #include "yyjson.h"
 #include <cstdio>

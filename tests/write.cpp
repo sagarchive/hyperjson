@@ -1,10 +1,10 @@
 /**
- * tests_write.cpp — the writer: integers, shortest doubles, string escaping, structure and
+ * tests/write.cpp — the writer: integers, shortest doubles, string escaping, structure and
  * pretty printing, checked by writing random values and parsing them back.
  */
 #undef NDEBUG  // the checks are asserts with side effects: keep them in release builds
-#include "hyperjson.hpp"
-#include "hyperjson_write.hpp"
+#include "hyperjson/hyperjson.hpp"
+#include "hyperjson/hyperjson_write.hpp"
 #include <cassert>
 #include <charconv>
 #include <cinttypes>

@@ -1,5 +1,5 @@
 /**
- * bench_small.cpp — per-message cost: one small JSON document at a time (100 B to 4 KB),
+ * bench/small.cpp — per-message cost: one small JSON document at a time (100 B to 4 KB),
  * the shape of API and log traffic. Each library parses every document of an NDJSON file and
  * walks it (count values, sum numbers); results must match yyjson's.
  *
@@ -9,7 +9,7 @@
  *   simdjson  On-Demand with each document pre-padded (its required form)
  *   yyjson    yyjson_read (copies internally) + walk + free
  */
-#include "hyperjson.hpp"
+#include "hyperjson/hyperjson.hpp"
 #include "simdjson.h"
 #include "yyjson.h"
 

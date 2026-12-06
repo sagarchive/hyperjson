@@ -1,26 +1,22 @@
-# Everything at the top level is ignored unless listed here: build outputs and fetched data stay out.
+# Everything at the top level is ignored unless listed here: build outputs (build/), fetched
+# third-party code (third_party/) and corpora (data/) stay out.
 /*
 !/.github/
 !/.gitignore
 !/CMakeLists.txt
+!/LICENSE
 !/Makefile
 !/README.md
-!/BOTTLENECK_REPORT.md
-!/PERFORMANCE_REPORT.md
-!/BENCHMARK_METHODOLOGY.md
-!/*.hpp
-!/*.cpp
-!/*.c
-!/*.h
-!/*.in
 !/bench/
-!/bench_rs/
 !/bindings/
 !/cmake/
 !/docs/
 !/fuzz/
+!/include/
 !/packaging/
 !/proofs/
+!/src/
+!/tests/
 !/tools/
 
 # Inside those folders
@@ -29,5 +25,5 @@ __pycache__/
 *.o
 *.dSYM/
 /fuzz/corpus/
-/proofs/exhaustive
 /bench/results/layout-bin/
+/proofs/exhaustive

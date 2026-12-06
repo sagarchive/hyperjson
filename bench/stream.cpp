@@ -1,9 +1,9 @@
 /**
- * bench_stream.cpp — a large NDJSON buffer (one document per line), each document parsed and
+ * bench/stream.cpp — a large NDJSON buffer (one document per line), each document parsed and
  * walked (count values, sum numbers): hyperjson serial and on all cores, simdjson iterate_many
  * (its own pipeline), a yyjson loop. Then PushParser on one document in small pieces.
  */
-#include "hyperjson_stream.hpp"
+#include "hyperjson/hyperjson_stream.hpp"
 #include "simdjson.h"
 #include "yyjson.h"
 

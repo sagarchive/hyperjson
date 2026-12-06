@@ -3,7 +3,10 @@ CC ?= cc
 CXXSTD := -std=c++20 -Wall -Wextra
 CXXFLAGS_NATIVE := -O3 -march=native $(CXXSTD)
 CXXFLAGS_PORTABLE := -O3 -DHYPERJSON_FORCE_SCALAR $(CXXSTD)
+INC := -Iinclude
 TP := -Ithird_party
+B := build
+HEADERS := $(wildcard include/hyperjson/*.hpp include/hyperjson/*.h)
 
 # Pinned versions for reproducible head-to-head numbers.
 SIMDJSON_TAG := v3.10.1
@@ -21,31 +24,36 @@ LIBFILE := libhyperjson.so
 SHARED := -shared -fPIC
 endif
 
-# One binary per test suite; each takes the data directories it needs as arguments.
-SUITES := tests_hyperjson tests_write tests_dom tests_mut tests_edit tests_stream tests_serde
-ARGS_tests_dom := data
-ARGS_tests_mut := data third_party/jsonpatch
-ARGS_tests_stream := data third_party/jsontestsuite
+# One binary per test suite (tests/<suite>.cpp -> build/test_<suite>); each takes the data
+# directories it needs as arguments.
+SUITES := core write dom mut edit stream serde
+SUITE_ARGS = case $$t in dom) a="data";; mut) a="data third_party/jsonpatch";; stream) a="data third_party/jsontestsuite";; *) a="";; esac
 
-.PHONY: bench-mem all test test-tier test-c test-python test-portable test-sse test-simde-avx2 test-simde-avx512 test-asan test-big \
-        prove exhaustive conformance fuzz fuzz-standalone fuzz-oracle bench bench-all coverage lib \
-        fetch-real fetch-extra gen-corpora clean
+.PHONY: all test test-tier test-c test-python test-portable test-sse test-simde-avx2 test-simde-avx512 test-asan test-big \
+        prove exhaustive conformance fuzz fuzz-standalone fuzz-oracle bench bench-all bench-mem bench-paired bench-layout \
+        bench-counters rs-bench coverage lib fetch-real fetch-extra gen-corpora clean
 
 all: test bench
 
-# ---------------------------------------------------------------- tests
-$(SUITES): %: %.cpp $(wildcard hyperjson*.hpp) yyjson.o
-	$(CXX) $(CXXFLAGS_NATIVE) $(TP) $< yyjson.o -o $@
+$(B):
+	mkdir -p $@
 
-test: $(SUITES) test-c
-	@for t in $(SUITES); do echo "== $$t"; ./$$t $(ARGS_$$t) || exit 1; done
+$(B)/yyjson.o: third_party/yyjson.c | $(B)
+	$(CC) -O3 -march=native -c $< -o $@
+
+# ---------------------------------------------------------------- tests
+$(B)/test_%: tests/%.cpp $(HEADERS) $(B)/yyjson.o
+	$(CXX) $(CXXFLAGS_NATIVE) $(INC) $(TP) $< $(B)/yyjson.o -o $@
+
+test: $(addprefix $(B)/test_,$(SUITES)) test-c
+	@for t in $(SUITES); do echo "== $$t"; $(SUITE_ARGS); ./$(B)/test_$$t $$a || exit 1; done
 
 # each suite again with a different instruction-set tier or a checker
 define RUN_SUITES
-	$(CC) $(2) -c third_party/yyjson.c -o $(3)_yyjson.o
-	@for t in $(SUITES); do \
-	  case $$t in tests_dom) a="data";; tests_mut) a="data third_party/jsonpatch";; tests_stream) a="data third_party/jsontestsuite";; *) a="";; esac; \
-	  echo "== $$t ($(1))"; $(CXX) $(2) $(CXXSTD) $(TP) $$t.cpp $(3)_yyjson.o -o $(3)_$$t && $(4) ./$(3)_$$t $$a || exit 1; done
+	@mkdir -p $(B)
+	$(CC) $(2) -c third_party/yyjson.c -o $(B)/$(3)_yyjson.o
+	@for t in $(SUITES); do $(SUITE_ARGS); \
+	  echo "== $$t ($(1))"; $(CXX) $(2) $(CXXSTD) $(INC) $(TP) tests/$$t.cpp $(B)/$(3)_yyjson.o -o $(B)/$(3)_$$t && $(4) ./$(B)/$(3)_$$t $$a || exit 1; done
 endef
 
 test-portable:
@@ -75,36 +83,36 @@ test-asan:
 	$(call RUN_SUITES,ASan+UBSan,-O1 -g -fsanitize=address$(COMMA)undefined -fno-sanitize-recover=undefined,t_asan,)
 
 # The C interface (compiled as C) and the Python binding.
-lib: $(LIBFILE)
-$(LIBFILE): hyperjson_c.cpp hyperjson_c.h $(wildcard hyperjson*.hpp)
-	$(CXX) $(CXXFLAGS_NATIVE) $(SHARED) -fvisibility=hidden -DHJ_BUILDING hyperjson_c.cpp -o $@
+lib: $(B)/$(LIBFILE)
+$(B)/$(LIBFILE): src/hyperjson_c.cpp $(HEADERS) | $(B)
+	$(CXX) $(CXXFLAGS_NATIVE) $(INC) $(SHARED) -fvisibility=hidden -DHJ_BUILDING src/hyperjson_c.cpp -o $@
 
-test-c: tests_c.c hyperjson_c.cpp hyperjson_c.h $(wildcard hyperjson*.hpp)
-	$(CXX) $(CXXFLAGS_NATIVE) -c hyperjson_c.cpp -o hyperjson_c.o
-	$(CC) -O2 -Wall -Wextra -c tests_c.c -o tests_c.o
-	$(CXX) tests_c.o hyperjson_c.o -o tests_c
-	./tests_c
+test-c: tests/c_api.c src/hyperjson_c.cpp $(HEADERS) | $(B)
+	$(CXX) $(CXXFLAGS_NATIVE) $(INC) -c src/hyperjson_c.cpp -o $(B)/hyperjson_c.o
+	$(CC) -O2 -Wall -Wextra $(INC) -c tests/c_api.c -o $(B)/c_api.o
+	$(CXX) $(B)/c_api.o $(B)/hyperjson_c.o -o $(B)/test_c_api
+	./$(B)/test_c_api
 
 test-python: lib
 	python3 -I bindings/python/test_hyperjson.py
 
 # > 4 GiB documents; needs about 5 GB of free RAM.
-test-big: tests_big.cpp $(wildcard hyperjson*.hpp)
-	$(CXX) $(CXXFLAGS_NATIVE) $< -o tests_big
-	./tests_big
+test-big: tests/big.cpp $(HEADERS) | $(B)
+	$(CXX) $(CXXFLAGS_NATIVE) $(INC) $< -o $(B)/test_big
+	./$(B)/test_big
 
 # JSONTestSuite (nst/JSONTestSuite): y_ must pass validate(), n_ must fail.
-conformance: conformance.cpp hyperjson.hpp
-	$(CXX) $(CXXFLAGS_NATIVE) conformance.cpp -o conformance_hyperjson
-	./conformance_hyperjson third_party/jsontestsuite
+conformance: tests/conformance.cpp $(HEADERS) | $(B)
+	$(CXX) $(CXXFLAGS_NATIVE) $(INC) $< -o $(B)/conformance
+	./$(B)/conformance third_party/jsontestsuite
 
 # ---------------------------------------------------------------- proofs
 prove:
 	python3 -I proofs/prove.py
 
-exhaustive: proofs/exhaustive.cpp hyperjson_write.hpp
-	$(CXX) $(CXXFLAGS_NATIVE) -I. $< -o proofs/exhaustive
-	./proofs/exhaustive
+exhaustive: proofs/exhaustive.cpp $(HEADERS) | $(B)
+	$(CXX) $(CXXFLAGS_NATIVE) $(INC) $< -o $(B)/exhaustive
+	./$(B)/exhaustive
 
 # ---------------------------------------------------------------- fuzzing
 # Apple clang has no libFuzzer runtime: `fuzz` needs a full LLVM (FUZZ_CXX); the standalone driver
@@ -116,124 +124,121 @@ FUZZ_SECONDS ?= 300
 FUZZ_ITER ?= 300000
 SAN := -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined
 
-yyjson.o: third_party/yyjson.c
-	$(CC) -O3 -march=native -c $< -o $@
-yyjson_san.o: third_party/yyjson.c
+$(B)/yyjson_san.o: third_party/yyjson.c | $(B)
 	$(CC) $(SAN) -c $< -o $@
 # simdjson is built uninstrumented (it trips UBSan on its own code and is the oracle, not the subject)
-simdjson.o: third_party/simdjson.cpp
+$(B)/simdjson.o: third_party/simdjson.cpp | $(B)
 	$(CXX) -O2 -std=c++20 -c $< -o $@
 
-fuzz_differential: fuzz/fuzz_differential.cpp hyperjson.hpp
-	$(FUZZ_CC) -O1 -g -fsanitize=address,undefined -c third_party/yyjson.c -o yyjson_fuzz.o
-	$(FUZZ_CXX) $(FUZZ_FLAGS) -std=c++20 -I. $(TP) fuzz/fuzz_differential.cpp yyjson_fuzz.o -o fuzz_differential
+$(B)/fuzz_differential: fuzz/fuzz_differential.cpp $(HEADERS) | $(B)
+	$(FUZZ_CC) -O1 -g -fsanitize=address,undefined -c third_party/yyjson.c -o $(B)/yyjson_fuzz.o
+	$(FUZZ_CXX) $(FUZZ_FLAGS) -std=c++20 $(INC) $(TP) fuzz/fuzz_differential.cpp $(B)/yyjson_fuzz.o -o $@
 
-fuzz: fuzz_differential
+fuzz: $(B)/fuzz_differential
 	mkdir -p fuzz/corpus
 	cp third_party/jsontestsuite/y_*.json fuzz/corpus/ 2>/dev/null || true
-	./fuzz_differential fuzz/corpus -max_total_time=$(FUZZ_SECONDS) -max_len=4096 -print_final_stats=1
+	./$(B)/fuzz_differential fuzz/corpus -max_total_time=$(FUZZ_SECONDS) -max_len=4096 -print_final_stats=1
 
 # fuzz-standalone: the differential, lenient and API harnesses, each driven by fuzz/standalone_fuzz.cpp.
-fuzz-standalone: yyjson_san.o
-	$(CXX) $(SAN) $(CXXSTD) -I. $(TP) fuzz/fuzz_differential.cpp fuzz/standalone_fuzz.cpp yyjson_san.o -o fuzz_diff_standalone
-	$(CXX) $(SAN) $(CXXSTD) -I. $(TP) fuzz/lenient_fuzz.cpp fuzz/standalone_fuzz.cpp yyjson_san.o -o fuzz_lenient_standalone
-	$(CXX) $(SAN) $(CXXSTD) -I. $(TP) -Ifuzz fuzz/api_fuzz.cpp fuzz/standalone_fuzz.cpp yyjson_san.o -o fuzz_api_standalone
-	./fuzz_diff_standalone fuzz/corpus -n $(FUZZ_ITER)
-	./fuzz_lenient_standalone fuzz/corpus -n $(FUZZ_ITER)
-	./fuzz_api_standalone fuzz/corpus -n $(FUZZ_ITER)
+fuzz-standalone: $(B)/yyjson_san.o
+	$(CXX) $(SAN) $(CXXSTD) $(INC) $(TP) fuzz/fuzz_differential.cpp fuzz/standalone_fuzz.cpp $(B)/yyjson_san.o -o $(B)/fuzz_diff_standalone
+	$(CXX) $(SAN) $(CXXSTD) $(INC) $(TP) fuzz/lenient_fuzz.cpp fuzz/standalone_fuzz.cpp $(B)/yyjson_san.o -o $(B)/fuzz_lenient_standalone
+	$(CXX) $(SAN) $(CXXSTD) $(INC) $(TP) -Ifuzz fuzz/api_fuzz.cpp fuzz/standalone_fuzz.cpp $(B)/yyjson_san.o -o $(B)/fuzz_api_standalone
+	./$(B)/fuzz_diff_standalone fuzz/corpus -n $(FUZZ_ITER)
+	./$(B)/fuzz_lenient_standalone fuzz/corpus -n $(FUZZ_ITER)
+	./$(B)/fuzz_api_standalone fuzz/corpus -n $(FUZZ_ITER)
 
 # fuzz-oracle: hyperjson, yyjson, simdjson and serde_json (Rust) must agree on what is valid. Needs cargo.
-fuzz-oracle: yyjson_san.o simdjson.o
+fuzz-oracle: $(B)/yyjson_san.o $(B)/simdjson.o
 	cd fuzz/serde_oracle && cargo build --release -q
-	$(CXX) $(SAN) $(CXXSTD) -I. $(TP) fuzz/oracle_fuzz.cpp fuzz/standalone_fuzz.cpp simdjson.o yyjson_san.o \
-	  fuzz/serde_oracle/target/release/libserde_oracle.a -o fuzz_oracle_standalone
-	./fuzz_oracle_standalone fuzz/corpus -n $(FUZZ_ITER)
+	$(CXX) $(SAN) $(CXXSTD) $(INC) $(TP) fuzz/oracle_fuzz.cpp fuzz/standalone_fuzz.cpp $(B)/simdjson.o $(B)/yyjson_san.o \
+	  fuzz/serde_oracle/target/release/libserde_oracle.a -o $(B)/fuzz_oracle_standalone
+	./$(B)/fuzz_oracle_standalone fuzz/corpus -n $(FUZZ_ITER)
 
 # ---------------------------------------------------------------- benchmarks
-# Each bench links yyjson and simdjson built from third_party (run `make fetch-real` once).
-BENCH_DEPS := yyjson.o third_party/simdjson.cpp
-bench_hyperjson: bench_hyperjson.cpp hyperjson.hpp
-	$(CXX) $(CXXFLAGS_NATIVE) $< -o $@
-bench: bench_hyperjson
-	./bench_hyperjson
+# bench/<name>.cpp -> build/bench_<name>. They link yyjson (and some simdjson) built from
+# third_party: run `make fetch-real` once.
+$(B)/bench_kernels: bench/kernels.cpp $(HEADERS) | $(B)
+	$(CXX) $(CXXFLAGS_NATIVE) $(INC) $< -o $@
+bench: $(B)/bench_kernels
+	./$(B)/bench_kernels
 
-bench_real bench_small bench_dom bench_stream bench_mem: %: %.cpp $(wildcard hyperjson*.hpp) yyjson.o
-	$(CXX) $(CXXFLAGS_NATIVE) $(TP) $< third_party/simdjson.cpp yyjson.o -o $@
-bench_edit: bench_edit.cpp $(wildcard hyperjson*.hpp) yyjson.o
-	$(CXX) $(CXXFLAGS_NATIVE) $(TP) $< yyjson.o -o $@
+$(B)/bench_real $(B)/bench_small $(B)/bench_dom $(B)/bench_stream $(B)/bench_mem: $(B)/bench_%: bench/%.cpp $(HEADERS) $(B)/yyjson.o
+	$(CXX) $(CXXFLAGS_NATIVE) $(INC) $(TP) $< third_party/simdjson.cpp $(B)/yyjson.o -o $@
+$(B)/bench_edit: bench/edit.cpp $(HEADERS) $(B)/yyjson.o
+	$(CXX) $(CXXFLAGS_NATIVE) $(INC) $(TP) $< $(B)/yyjson.o -o $@
 
 # Paired hyperjson / yyjson samples (alternating order, raw rows in CSV) for both the SIMD and
-# the scalar build, then medians, paired bootstrap 95% CIs and verdicts (tools/paired_stats.py).
-bench_paired: bench_paired.cpp $(wildcard hyperjson*.hpp) yyjson.o
-	$(CXX) $(CXXFLAGS_NATIVE) $(TP) $< yyjson.o -o $@
-bench_paired_scalar: bench_paired.cpp $(wildcard hyperjson*.hpp) yyjson.o
-	$(CXX) $(CXXFLAGS_PORTABLE) $(TP) $< yyjson.o -o $@
-# Hardware counters per stage (macOS: run with sudo; Linux: perf_event_paranoid <= 2).
-bench_counters: bench_counters.cpp $(wildcard hyperjson*.hpp) yyjson.o
-	$(CXX) $(CXXFLAGS_NATIVE) $(TP) $< yyjson.o -o $@ $(if $(filter Darwin,$(shell uname -s)),-ldl,)
-bench_counters_scalar: bench_counters.cpp $(wildcard hyperjson*.hpp) yyjson.o
-	$(CXX) $(CXXFLAGS_PORTABLE) $(TP) $< yyjson.o -o $@ $(if $(filter Darwin,$(shell uname -s)),-ldl,)
+# the scalar build, then medians, bootstrap 95% CIs and verdicts (tools/paired_stats.py).
+# Method and limitations: docs/performance/BENCHMARK_METHODOLOGY.md.
+$(B)/bench_paired: bench/paired.cpp $(HEADERS) $(B)/yyjson.o
+	$(CXX) $(CXXFLAGS_NATIVE) $(INC) $(TP) $< $(B)/yyjson.o -o $@
+$(B)/bench_paired_scalar: bench/paired.cpp $(HEADERS) $(B)/yyjson.o
+	$(CXX) $(CXXFLAGS_PORTABLE) $(INC) $(TP) $< $(B)/yyjson.o -o $@
 LAUNCHES ?= 20
 SAMPLES ?= 31
 PAIRED_OUT ?= bench/results/paired
-bench-paired: bench_paired bench_paired_scalar
+bench-paired: $(B)/bench_paired $(B)/bench_paired_scalar
 	mkdir -p bench/results
 	CXX="$(CXX)" CC="$(CC)" python3 -I tools/bench_meta.py $(PAIRED_OUT).meta.json launches=$(LAUNCHES) samples=$(SAMPLES) \
 	  "simd_flags=$(CXXFLAGS_NATIVE)" "scalar_flags=$(CXXFLAGS_PORTABLE)" "yyjson_flags=-O3 -march=native"
 	echo "build,launch,workload,lib,sample,ns_per_op,bytes" > $(PAIRED_OUT).csv
 	for l in $$(seq 1 $(LAUNCHES)); do \
-	  ./bench_paired data $(PAIRED_OUT).csv simd $$l $(SAMPLES) && ./bench_paired_scalar data $(PAIRED_OUT).csv scalar $$l $(SAMPLES) || exit 1; done
+	  ./$(B)/bench_paired data $(PAIRED_OUT).csv simd $$l $(SAMPLES) && ./$(B)/bench_paired_scalar data $(PAIRED_OUT).csv scalar $$l $(SAMPLES) || exit 1; done
 	python3 -I tools/paired_stats.py $(PAIRED_OUT).csv $(PAIRED_OUT)
 
 # Build-to-build (code layout) noise: the unchanged SIMD source built with its code at
 # different offsets (padding ahead of it, two link orders); launches interleave the builds.
 LAYOUT_PADS ?= 0 16 32 48
 LAYOUT_LAUNCHES ?= 5
-LAYOUT_DIR := bench/results/layout-bin
-bench-layout: yyjson.o
-	mkdir -p $(LAYOUT_DIR)
+bench-layout: $(B)/yyjson.o
+	mkdir -p $(B)/layout
 	for p in $(LAYOUT_PADS); do \
-	  $(CXX) $(CXXFLAGS_NATIVE) $(TP) -DHJ_LAYOUT_PAD=$$p bench_paired.cpp yyjson.o -o $(LAYOUT_DIR)/pad$$p-a || exit 1; \
-	  $(CXX) $(CXXFLAGS_NATIVE) $(TP) -DHJ_LAYOUT_PAD=$$p yyjson.o bench_paired.cpp -o $(LAYOUT_DIR)/pad$$p-b || exit 1; done
+	  $(CXX) $(CXXFLAGS_NATIVE) $(INC) $(TP) -DHJ_LAYOUT_PAD=$$p bench/paired.cpp $(B)/yyjson.o -o $(B)/layout/pad$$p-a || exit 1; \
+	  $(CXX) $(CXXFLAGS_NATIVE) $(INC) $(TP) -DHJ_LAYOUT_PAD=$$p $(B)/yyjson.o bench/paired.cpp -o $(B)/layout/pad$$p-b || exit 1; done
 	CXX="$(CXX)" CC="$(CC)" python3 -I tools/bench_meta.py $(PAIRED_OUT)-layout.meta.json launches=$(LAYOUT_LAUNCHES) samples=$(SAMPLES) \
 	  "pads=$(LAYOUT_PADS)" "simd_flags=$(CXXFLAGS_NATIVE)"
 	echo "build,launch,workload,lib,sample,ns_per_op,bytes" > $(PAIRED_OUT)-layout.csv
 	for l in $$(seq 1 $(LAYOUT_LAUNCHES)); do for p in $(LAYOUT_PADS); do for o in a b; do \
-	  $(LAYOUT_DIR)/pad$$p-$$o data $(PAIRED_OUT)-layout.csv layout-pad$$p-$$o $$l $(SAMPLES) || exit 1; done; done; done
+	  ./$(B)/layout/pad$$p-$$o data $(PAIRED_OUT)-layout.csv layout-pad$$p-$$o $$l $(SAMPLES) || exit 1; done; done; done
 	python3 -I tools/paired_stats.py $(PAIRED_OUT)-layout.csv $(PAIRED_OUT)-layout
 
+# Hardware counters per stage (macOS: run the binary with sudo; Linux: perf_event_paranoid <= 2).
+$(B)/bench_counters: bench/counters.cpp $(HEADERS) $(B)/yyjson.o
+	$(CXX) $(CXXFLAGS_NATIVE) $(INC) $(TP) $< $(B)/yyjson.o -o $@
+$(B)/bench_counters_scalar: bench/counters.cpp $(HEADERS) $(B)/yyjson.o
+	$(CXX) $(CXXFLAGS_PORTABLE) $(INC) $(TP) $< $(B)/yyjson.o -o $@
+bench-counters: $(B)/bench_counters $(B)/bench_counters_scalar
+
 # usage: make bench-all   (several minutes; run on a quiet machine)
-bench-all: bench_real bench_small bench_dom bench_edit bench_stream bench_mem
-	./bench_real data
-	./bench_small data/gen
-	./bench_dom data
-	./bench_edit data/twitter.json
-	./bench_stream data
+bench-all: $(B)/bench_real $(B)/bench_small $(B)/bench_dom $(B)/bench_edit $(B)/bench_stream $(B)/bench_mem
+	./$(B)/bench_real data
+	./$(B)/bench_small data/gen
+	./$(B)/bench_dom data
+	./$(B)/bench_edit data/twitter.json
+	./$(B)/bench_stream data
 	@$(MAKE) --no-print-directory bench-mem
 
 # peak resident memory of one parse (MB, the input copy subtracted), one process per library
-bench-mem: bench_mem
+bench-mem: $(B)/bench_mem
 	@for f in data/twitter.json data/canada.json data/citm_catalog.json; do \
-	  b=$$(./bench_mem base $$f | cut -d' ' -f1); echo "$$f ($$(wc -c < $$f) bytes)"; \
-	  for l in hj-sax hj-dom yyjson simdjson-dom simdjson-od; do m=$$(./bench_mem $$l $$f | cut -d' ' -f1); echo "  $$l: $$(echo "$$m - $$b" | bc) MB"; done; done
-
-real-bench: bench_real
-	./bench_real data
+	  b=$$(./$(B)/bench_mem base $$f | cut -d' ' -f1); echo "$$f ($$(wc -c < $$f) bytes)"; \
+	  for l in hj-sax hj-dom yyjson simdjson-dom simdjson-od; do m=$$(./$(B)/bench_mem $$l $$f | cut -d' ' -f1); echo "  $$l: $$(echo "$$m - $$b" | bc) MB"; done; done
 
 # sonic-rs (Rust) on the same corpora and tasks; needs cargo.
 rs-bench:
-	cd bench_rs && RUSTFLAGS="-C target-cpu=native" cargo run --release -q -- ../data
+	cd bench/rust && RUSTFLAGS="-C target-cpu=native" cargo run --release -q -- ../../data
 
 # ---------------------------------------------------------------- coverage (needs LLVM's llvm-cov)
 LLVM_BIN ?= /opt/homebrew/opt/llvm/bin
-coverage: yyjson.o
-	mkdir -p cov
-	@for t in $(SUITES); do \
-	  case $$t in tests_dom) a="data";; tests_mut) a="data third_party/jsonpatch";; tests_stream) a="data third_party/jsontestsuite";; *) a="";; esac; \
-	  $(CXX) -O0 -g -fprofile-instr-generate -fcoverage-mapping $(CXXSTD) $(TP) $$t.cpp yyjson.o -o cov/$$t && \
-	  LLVM_PROFILE_FILE=cov/$$t.profraw ./cov/$$t $$a >/dev/null || exit 1; done
-	$(LLVM_BIN)/llvm-profdata merge -o cov/all.profdata cov/*.profraw
-	$(LLVM_BIN)/llvm-cov report cov/tests_hyperjson -instr-profile=cov/all.profdata $(foreach t,$(filter-out tests_hyperjson,$(SUITES)),-object cov/$(t)) -sources hyperjson.hpp hyperjson_write.hpp hyperjson_dom.hpp hyperjson_mut.hpp hyperjson_edit.hpp hyperjson_stream.hpp hyperjson_serde.hpp
+coverage: $(B)/yyjson.o
+	mkdir -p $(B)/cov
+	@for t in $(SUITES); do $(SUITE_ARGS); \
+	  $(CXX) -O0 -g -fprofile-instr-generate -fcoverage-mapping $(CXXSTD) $(INC) $(TP) tests/$$t.cpp $(B)/yyjson.o -o $(B)/cov/$$t && \
+	  LLVM_PROFILE_FILE=$(B)/cov/$$t.profraw ./$(B)/cov/$$t $$a >/dev/null || exit 1; done
+	$(LLVM_BIN)/llvm-profdata merge -o $(B)/cov/all.profdata $(B)/cov/*.profraw
+	$(LLVM_BIN)/llvm-cov report $(B)/cov/core -instr-profile=$(B)/cov/all.profdata $(foreach t,$(filter-out core,$(SUITES)),-object $(B)/cov/$(t)) \
+	  -sources $(filter-out %hyperjson_c.h %hyperjson_parallel.hpp,$(HEADERS))
 
 # ---------------------------------------------------------------- data
 fetch-real:
@@ -267,6 +272,4 @@ gen-corpora:
 	python3 -I bench/gen_corpora.py data/gen
 
 clean:
-	rm -f $(SUITES) tests_c tests_big tests_hyperjson_portable bench_hyperjson bench_real bench_small bench_dom bench_edit bench_stream bench_mem \
-	      conformance_hyperjson fuzz_differential fuzz_*_standalone *.o proofs/exhaustive $(LIBFILE) t_*_tests_*
-	rm -rf cov bench_rs/target fuzz/serde_oracle/target *.dSYM
+	rm -rf $(B) bench/rust/target fuzz/serde_oracle/target

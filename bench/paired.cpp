@@ -1,9 +1,9 @@
 /**
- * bench_paired.cpp — paired hyperjson / yyjson measurements with raw samples, for statistics.
+ * bench/paired.cpp — paired hyperjson / yyjson measurements with raw samples, for statistics.
  *
  *   make bench-paired            (builds the SIMD and scalar variants, runs 3 launches each,
  *                                 then tools/paired_stats.py writes the report)
- *   ./bench_paired data out.csv <build-label> <launch-id> [samples]
+ *   build/bench_paired data out.csv <build-label> <launch-id> [samples]
  *
  * Each sample is a pair: the same operation timed once for hyperjson and once for yyjson,
  * in alternating order (even samples hyperjson first). One timing covers `reps` repetitions
@@ -24,8 +24,8 @@
 #define HJ_STR(x) HJ_STR2(x)
 __asm__(".text\n.p2align 6\nhj_layout_pad:\n.space " HJ_STR(HJ_LAYOUT_PAD) ", 0\n");
 #endif
-#include "hyperjson_dom.hpp"
-#include "hyperjson_serde.hpp"
+#include "hyperjson/hyperjson_dom.hpp"
+#include "hyperjson/hyperjson_serde.hpp"
 #include "yyjson.h"
 
 #include <chrono>

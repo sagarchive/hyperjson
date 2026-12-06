@@ -1,12 +1,12 @@
 /**
- * tests_mut.cpp — the mutable tree, JSON Patch (RFC 6902) and Merge Patch (RFC 7396).
+ * tests/mut.cpp — the mutable tree, JSON Patch (RFC 6902) and Merge Patch (RFC 7396).
  *   - the official json-patch-tests suites (112 cases)
  *   - the RFC 7396 appendix vectors
  *   - building and editing, plus a cross-check of every corpus file through three paths
  *   build: make test-mut
  */
 #undef NDEBUG  // the checks are asserts with side effects: keep them in release builds
-#include "hyperjson_mut.hpp"
+#include "hyperjson/hyperjson_mut.hpp"
 
 #include <cassert>
 #include <filesystem>

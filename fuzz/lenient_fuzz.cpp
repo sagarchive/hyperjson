@@ -4,8 +4,8 @@
  * unicode}; accept/reject and the whole tree must agree.
  * Linked with fuzz/standalone_fuzz.cpp (or libFuzzer).
  */
-#include "hyperjson.hpp"
-#include "hyperjson_dom.hpp"
+#include "hyperjson/hyperjson.hpp"
+#include "hyperjson/hyperjson_dom.hpp"
 #include "yyjson.h"
 #include <cmath>
 #include <cstdio>

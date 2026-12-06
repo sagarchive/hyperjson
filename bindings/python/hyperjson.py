@@ -8,8 +8,8 @@
     hyperjson.edit(text, "replace", "/a/0", "99")            # change a value in the text, without a tree
     hyperjson.validate(text)                                 # raises JSONDecodeError with offset, line, column
 
-Build the library first:  make lib   (it finds libhyperjson next to this file, in the repository
-root, or at $HYPERJSON_LIB).
+Build the library first:  make lib   (it finds libhyperjson next to this file, in the repository's
+build/ directory, or at $HYPERJSON_LIB).
 """
 import ctypes
 import json as _json
@@ -26,7 +26,7 @@ _T_NULL, _T_BOOL, _T_INT64, _T_UINT64, _T_DOUBLE, _T_STRING, _T_ARRAY, _T_OBJECT
 def _find_lib():
     here = os.path.dirname(os.path.abspath(__file__))
     name = "libhyperjson.dylib" if sys.platform == "darwin" else "hyperjson.dll" if sys.platform == "win32" else "libhyperjson.so"
-    for p in (os.environ.get("HYPERJSON_LIB"), os.path.join(here, name), os.path.join(here, "..", "..", name)):
+    for p in (os.environ.get("HYPERJSON_LIB"), os.path.join(here, name), os.path.join(here, "..", "..", "build", name)):
         if p and os.path.exists(p):
             return p
     raise ImportError("libhyperjson not found: run `make lib` or set HYPERJSON_LIB")

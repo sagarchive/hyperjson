@@ -6,7 +6,7 @@
  *     sequence (and 4-byte ones with a rare lead byte) at offsets that straddle 16/32/64-byte blocks
  * Pass "quick" to cut the UTF-8 part (for emulated instruction sets).
  */
-#include "hyperjson_write.hpp"
+#include "hyperjson/hyperjson_write.hpp"
 #include <cstdio>
 #include <cstring>
 #include <string>

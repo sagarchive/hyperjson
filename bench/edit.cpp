@@ -1,12 +1,12 @@
 /**
- * bench_edit.cpp — read, change a few values, write: the whole cycle, per library.
+ * bench/edit.cpp — read, change a few values, write: the whole cycle, per library.
  *   hyperjson Editor   (validating, and trusted input) index + 4 edits + splice
  *   hyperjson MutDoc   parse into a mutable tree, apply a JSON Patch, serialize
  *   yyjson             read, make a mutable copy, 4 pointer edits, write
  * The edits: replace a number, replace a string, remove a member, add a member.
  */
-#include "hyperjson_edit.hpp"
-#include "hyperjson_mut.hpp"
+#include "hyperjson/hyperjson_edit.hpp"
+#include "hyperjson/hyperjson_mut.hpp"
 #include "yyjson.h"
 
 #include <algorithm>
