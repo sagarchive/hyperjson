@@ -12,12 +12,12 @@ section 1 unless it is marked *inferred* (reasoned from code or from other measu
 | OS | macOS 27.2.1 (26B131), arm64 |
 | Memory | 24 GB |
 | Compiler | Apple clang 21.0.0 (clang-2100.4.1.1), `-O3 -march=native -std=c++20` |
-| hyperjson | commit `8fb0bb7` (baseline) |
+| hyperjson | commit `b78cabc` (baseline) |
 | yyjson | 0.10.0, pinned in the Makefile, built `-O3 -march=native` |
 | Thread placement | `QOS_CLASS_USER_INTERACTIVE` (asks for a performance core; macOS has no hard pinning) |
 
-Baseline: `make bench-paired PAIRED_OUT=bench/results/baseline-8fb0bb7`
-(`bench_paired.cpp`, `tools/paired_stats.py`). Each workload is 93 pairs: 3 process launches ×
+Baseline: `make bench-paired PAIRED_OUT=bench/results/baseline-b78cabc`
+(`bench/paired.cpp`, `tools/paired_stats.py`). Each workload is 93 pairs: 3 process launches ×
 31 pairs, hyperjson and yyjson timed back to back in alternating order, each timing about 10 ms
 of repetitions. Before timing, both libraries' results are checked to agree. The ratio is
 hyperjson throughput / yyjson throughput, reported as the median of per-pair ratios with a
@@ -37,10 +37,10 @@ simdjson-data and nativejson-benchmark (`make fetch-real`).
 | twitter.json | 631,514 | a08b769f32b95f42 | text-heavy, escapes |
 | marine_ik.json | 2,983,466 | 61590a397542ae27 | 121k short doubles (6 digits) |
 
-The struct-mapping input is generated in `bench_paired.cpp` (`user_records()`): 50,000 records,
+The struct-mapping input is generated in `bench/paired.cpp` (`user_records()`): 50,000 records,
 10.2 MB, with members the struct does not have (`bio`, `geo`, `followers`).
 
-### Baseline results (SIMD build, `bench/results/baseline-8fb0bb7.md`)
+### Baseline results (SIMD build, `bench/results/baseline-b78cabc.md`)
 
 | Workload | yyjson GB/s | hyperjson GB/s | Ratio | 95% CI | Verdict |
 | --- | ---: | ---: | ---: | --- | --- |
@@ -78,17 +78,22 @@ writing 0.63–1.14× (gsoc-2018 0.63×, where SIMD escape scanning is missing).
 * "Scalar fallback ~0.9 vs ~4.5 GB/s" has no reproducible source in the repository (it dates
   from the first commit). The paired harness now measures it: 0.18–0.41× on tree building.
 * "Struct mapping 2.38 vs 2.68" came from a benchmark that only existed in a scratch directory;
-  it is now `serde:user_records_10MB` in `bench_paired.cpp` (2.21 vs 2.47 in the baseline run,
+  it is now `serde:user_records_10MB` in `bench/paired.cpp` (2.21 vs 2.47 in the baseline run,
   ratio 0.90).
 
 ## 2. Measurement limitations
 
-* **No hardware counters.** macOS exposes PMU counters through Instruments (needs Xcode, not
-  installed) or the private kperf interface (needs root). Neither is available, so cycles,
-  instructions, branch misses and cache misses are not reported. Attribution below relies on
-  controlled ablation (removing or replacing one piece of work and re-timing the whole
-  workload), microbenchmarks, `sample` (function-level stack sampling) and disassembly.
-  CI's Linux x86 runners may expose `perf stat`; that has not been tried.
+* **Hardware counters: Linux arm64 only so far.** On the M5, counters need Apple's kperf
+  interface with root; `bench/counters.cpp` supports it (`sudo build/bench_counters ...`) but it
+  has not been run, so no M5 counter is reported. GitHub's x86-64 runner (AMD EPYC 7763 VM)
+  exposes **no** hardware PMU: only software events, and `perf stat` reports "The cycles event
+  is not supported" (measured, `bench/results/counters/linux-x86_64-epyc-7763/`). GitHub's
+  arm64 runner (Neoverse-N2) exposes the ARMv8 PMU; section 3.0 uses it. Neoverse-N2 with gcc 13
+  is a different core and compiler from the M5 with clang 21, so its counters explain its own
+  ratios; they transfer to the M5 only where the M5 timings show the same pattern.
+* Elsewhere, attribution relies on controlled ablation (removing or replacing one piece of
+  work and re-timing the whole workload), microbenchmarks, `sample` (function-level stack
+  sampling) and disassembly.
 * yyjson's internal stages cannot be timed separately without modifying it. Where a yyjson
   number appears for a stage, it is the whole operation.
 * Microbenchmarks are used only to locate costs. Every change is accepted or rejected on the
@@ -98,6 +103,85 @@ writing 0.63–1.14× (gsoc-2018 0.63×, where SIMD escape scanning is missing).
   not attributable from one run.
 
 ## 3. Workload decomposition and evidence
+
+### 3.0 Hardware counters on Neoverse-N2 (measured)
+
+Source: `bench/results/counters/linux-arm64-neoverse-n2/counters.csv` (`bench/counters.cpp`,
+g++ 13 `-O3 -march=native`, one CI run at `af2238b`, median of 7 rounds). Per SAX event (one
+key, value, or container begin/end). "Stall BE" is the share of cycles the back end stalled.
+
+| Workload | Operation | Instructions / event | Cycles / event | IPC | Branch misses / 1000 events | Stall BE |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| tiny_objects | yyjson read (whole tree) | 41.3 | 8.61 | 4.80 | 0 | 13% |
+| tiny_objects | hyperjson validate | 40.7 | 9.34 | 4.36 | 39 | 5% |
+| tiny_objects | + values delivered (`sax_empty`) | 51.4 | 11.94 | 4.31 | 16 | 8% |
+| tiny_objects | + one store per event | 54.6 | 12.69 | 4.30 | 26 | 8% |
+| tiny_objects | + back-patched container stack | 58.1 | 12.93 | 4.50 | 5 | 6% |
+| tiny_objects | hyperjson DOM (tape) | 68.3 | 15.24 | 4.48 | 14 | 7% |
+| records | yyjson read | 60.1 | 14.15 | 4.25 | 87 | 11% |
+| records | hyperjson validate | 53.8 | 16.03 | 3.36 | 96 | 12% |
+| records | hyperjson DOM | 83.8 | 23.58 | 3.55 | 125 | 14% |
+| records | yyjson write | 60.3 | 14.66 | 4.12 | 54 | 8% |
+| records | hyperjson write | 49.5 | 14.64 | 3.38 | 31 | 22% |
+| canada | yyjson write | 149.2 | 41.54 | 3.59 | 137 | 20% |
+| canada | hyperjson write | 143.1 | 51.30 | 2.79 | 111 | 29% |
+| user records | yyjson read + copy | 121.8 | 26.94 | 4.52 | 0 | 12% |
+| user records | hyperjson hand-written visitor | 116.9 | 28.68 | 4.08 | 48 | 5% |
+| user records | hyperjson `from_json` | 140.0 | 37.28 | 3.76 | 73 | 6% |
+| citm (scalar build) | hyperjson validate | 266.2 | 68.18 | 3.90 | 67 | 5% |
+| citm | yyjson read | 108.9 | 23.19 | 4.70 | 21 | 8% |
+
+What they show:
+
+1. **Dense parsing is bound by instruction count, not by stalls or mispredictions.** On
+   tiny_objects hyperjson's validation alone executes as many instructions per event as
+   yyjson's whole tree build (40.7 vs 41.3) at a lower IPC, and the full DOM executes 65% more
+   (68.3). IPC stays at 4.3–4.5 and branch misses cost about 0.15 cycles per event. The added
+   cycles per event split into validation 9.34 (already above yyjson's 8.61 in total), value
+   delivery +2.6, stores +0.75, container stack +0.24 and the rest of the tape builder +2.3.
+   On records the DOM executes 40% more instructions than yyjson and also runs at lower IPC
+   (3.55 vs 4.25); the tape builder adds 29 branch misses per 1000 events over validation.
+2. **Writing is bound by latency, not by instruction count.** hyperjson's writer executes
+   fewer instructions than yyjson's on records (49.5 vs 60.3 per event) and canada, but its back
+   end stalls on 22–29% of cycles against 8–20% for yyjson, so its IPC is lower. This is
+   consistent with the dependency-chain explanation in §3.2 (the stall cycles are measured;
+   which chain causes them is still inferred). Under gcc `write_double` is an out-of-line call
+   (15% of records-write samples against 16% for the whole tree walk, `perf record`).
+3. **The struct reader's extra cost is instructions.** `from_json` executes 23 more
+   instructions per event than the hand-written visitor on the same parser (+20%, about 575 per
+   record) and 25 more branch misses per 1000 events (about 0.6 per record, roughly 8 cycles).
+   Back-end stalls are equal (5–6%). So the §3.3 gap is executed work, not memory; which code
+   executes it is not yet attributed (next: instruction-level `perf annotate`).
+4. **The scalar tier executes 2.5–3× yyjson's instructions per event** (citm 266 vs 109 for
+   validation alone) at similar IPC. Emulating 64-byte bitmasks byte by byte costs more
+   instructions than a byte-driven reader: the byte-driven redesign (Phase 3) targets that
+   directly.
+
+### 3.0.1 Linux timings: losses that the M5 does not show (measured, one CI run, time only)
+
+Ratios yyjson time / hyperjson time from the same CI run (`counters.csv`, metric `ns`). These
+are single runs on shared virtual machines, not paired statistics; differences of a few percent
+mean nothing, but these differences are large:
+
+| Workload | M5, clang (paired) | EPYC 7763, AVX2, gcc | Neoverse-N2, gcc |
+| --- | ---: | ---: | ---: |
+| write gsoc-2018 | 2.06 | 0.51 | 0.60 |
+| write records | 0.77 | 0.51 | 0.72 |
+| write tiny_objects | 0.95 | 0.50 | 1.00 |
+| parse tiny_objects | 0.76 | 0.61 | 0.57 |
+| parse twitter | 0.99 | 0.95 | 0.68 |
+| parse citm_catalog | 0.99 | 1.11 | 0.69 |
+| struct mapping | 0.91 | 0.94 | 0.73 |
+
+**Writer page faults on glibc (measured on x86; cause inferred).** `perf stat` on the records
+write counts 40,428 page faults for hyperjson against 23,565 for yyjson, in processes that share
+about 21,000–23,000 faults of setup work: hyperjson's writer adds roughly 18,000, yyjson's about
+1,000. `write_value` allocates 6 × the input length up front so the compact writer never checks
+room per element (20 MB for the 3.3 MB records file). glibc serves an allocation that size
+with a fresh `mmap`, so each write faults in and zeroes every page it touches; macOS's allocator
+keeps large blocks, which is why the M5 never showed it. This is the leading explanation for the
+Linux write losses; it is tested next on the Linux runners (a write into a reused buffer, and a
+tighter bound).
 
 ### 3.1 Tree building on token-dense input (records 0.78×, tiny_objects 0.74×)
 
@@ -151,7 +235,7 @@ keys while building); pointer chasing — rejected (the tape is written sequenti
 ### 3.2 Writing (records 0.77×, strings_escape_heavy 0.71×, tiny 0.90×, mesh 0.91×, citm 0.92×, canada 0.95×)
 
 Per-primitive costs, 50,000-item arrays, whole-document writes (`prim.cpp`, ns per item, after
-the switch-dispatch change in `d54b5a4`):
+the switch-dispatch change in `fd4d9aa`):
 
 | Items | hyperjson | yyjson |
 | --- | ---: | ---: |
@@ -173,7 +257,7 @@ Findings:
    an object the following member's writes wait for it. Uniform-length scores did not remove the
    gap (0.79 → 0.84×), so branch misprediction is not the main cause.
 3. **Digit conversion was 2.3–2.6 ns of a double** (measured with an ablation that made it
-   free); converting both 8-digit halves in one vector register (`d54b5a4`) recovered about
+   free); converting both 8-digit halves in one vector register (`fd4d9aa`) recovered about
    1.5 ns.
 4. **Escaped strings** (strings_escape_heavy write 0.71×): *inferred* from code: a string with
    escapes is decoded on first access (lazy, `T_STRE` → `T_STRP`) and then re-escaped through
@@ -210,15 +294,18 @@ Not measured in this phase. It has no yyjson equivalent and stays a separate cap
 
 ## 4. Ranked bottlenecks
 
-| Rank | Workloads | Root cause | Evidence | Realistic gain | Confidence | Priority |
+Updated with the counter and Linux evidence of §3.0 (December 2026). Workloads are the M5 paired
+losses unless marked Linux.
+
+| Rank | Workloads | Root cause | Evidence | Realistic gain | Confidence | Next step |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | scalar build, every parse | bitmask emulation per byte in `IsaScalar` | ratio 0.18–0.41× (measured); scalar validate-only 0.77–1.0 GB/s | 2–4× on scalar | high | **partly done** (`9c779b5`: SWAR masks + ASCII UTF-8 fast path, now 0.37–0.58×) |
-| 2 | parse records, tiny_objects | event loop cost per token (≈ yyjson's whole tree) | §3.1 item 1 (measured) | up to ~1.3× on dense input | high | high |
-| 3 | parse records, tiny_objects, citm | tape builder state in memory, counting | §3.1 items 2, 4, 5 (measured) | ≤ 1.2× on dense input | medium | medium (first attempt regressed others) |
-| 4 | write records, mesh, canada | double formatting latency in context | §3.2 items 1–3 (measured; cause inferred) | records write ~1.2× | medium | medium |
-| 5 | write strings_escape_heavy | per-escape variable `memcpy` call and `switch` dispatch in `escape_body` | ratio 0.71× (measured) | escape-heavy writes | high | **done** (`83aa6c2`: 1.46×) |
-| 6 | struct mapping | unknown (generic reader 20 ns/record over a hand visitor) | §3.3 (measured, unresolved) | 0.90 → ~1.1× | low | low until counters exist |
-| 7 | write tiny_objects, citm | per-element structure cost | §3.2 item 5 | ≤ 0.1× | medium | low |
+| 1 | every write on Linux (gsoc-2018 0.51×, records 0.51× on x86) | output buffer of 6 × input allocated per call; on glibc each write faults in fresh pages | §3.0.1: +18,000 page faults per run vs +1,000 for yyjson (measured); mmap path inferred | Linux writes back to the M5's ratios (gsoc-2018 ~2×) | high | reused-buffer and tighter-bound variants on the Linux runners |
+| 2 | scalar build, every parse (0.37–0.58×) | bitmask emulation executes 2.5–3× yyjson's instructions per event | §3.0 item 4 (measured on N2); §3.4 | 2× on scalar | high | byte-driven scalar parser (Phase 3), behind a compile-time switch |
+| 3 | parse records, tiny_objects (0.76×) | instructions per event: validation ≈ yyjson's whole build; DOM +65% | §3.0 item 1 (measured on N2); §3.1 | needs both a cheaper automaton and a cheaper builder to pass 1.05× | high (cause), low (fix) | instruction-level profile of `sax_run<TapeBuilder>`; lazy counts; builder bookkeeping |
+| 4 | write records, mesh, canada (0.77–0.95×) | back-end stalls (dependency chains around doubles), not instruction count | §3.0 item 2 (stalls measured); §3.2 (chain inferred) | records write ~1.2× | medium | staged number preparation experiments (Phase 4) |
+| 5 | struct mapping (0.91×) | +23 instructions and +0.025 mispredictions per event over a hand-written visitor | §3.0 item 3 (measured on N2); §3.3 | 0.91 → ~1.05× | medium | `perf annotate` of `sax_run<FlatFused>` against `sax_run<HandUsers>` |
+| 6 | write tiny_objects, citm (0.93–0.95×) | per-element structure cost | §3.2 item 5 | ≤ 0.1× | medium | after ranks 1 and 4 |
+| — | write strings_escape_heavy | per-escape `memcpy` and `switch` | — | — | — | **done** (`b0b6155`: 0.71 → 1.45×) |
 
 ## 5. Bottleneck-to-intervention map
 
@@ -234,8 +321,11 @@ Not measured in this phase. It has no yyjson equivalent and stays a separate cap
 
 ## 6. Unresolved questions
 
-* What separates the flat struct reader from a hand-written visitor (§3.3)?
+* Which code executes the flat struct reader's extra 23 instructions per event (§3.0 item 3)?
+* Does a reused or tighter output buffer remove the Linux write losses (§3.0.1)?
+* What do the M5's own counters show (kperf, needs `sudo`)?
 * How much of the dense-input event-loop cost is stage 1 versus the automaton's dispatch?
   (Validate-only runs 2.83–2.96 GB/s on dense files, so stage 1 plus grammar alone is already
   near yyjson's whole-tree speed.)
-* Do these findings hold on x86? Every measurement here is Apple M5.
+* Do these findings hold on x86? Only time is available there (no PMU on GitHub's x86 runner),
+  and the x86 ratios differ widely from the M5's (§3.0.1).

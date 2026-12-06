@@ -1,10 +1,94 @@
 # hyperjson vs yyjson: performance report
 
 Companion to [BOTTLENECK_REPORT.md](BOTTLENECK_REPORT.md) (environment, fixtures, profiling
-evidence and the ranked bottlenecks). All numbers are measured on Apple M5 / macOS 27.2.1 /
-Apple clang 21 against yyjson 0.10.0, both built `-O3 -march=native`.
+evidence and the ranked bottlenecks) and [BENCHMARK_METHODOLOGY.md](BENCHMARK_METHODOLOGY.md)
+(how the numbers are taken and what they do not cover). Paired numbers are measured on Apple
+M5 / macOS 27.2.1 / Apple clang 21 against yyjson 0.10.0, both built `-O3 -march=native`.
 
-## 1. Executive results
+## 0. Current status: `af2238b`, 20 launches (supersedes the ratios in §1 and §5)
+
+`make bench-paired` at `af2238b` (code identical to `b0b6155`; later commits changed only
+benchmarks and documents): 20 launches × 31 pairs per workload and build, launch-aware CIs,
+plus the layout spread of the same source built 8 ways (`bench/results/head-af2238b*.md`).
+"Within layout noise" means the 8 placements of identical code disagree on whether hyperjson
+is ahead.
+
+**The objective is not met.** SIMD build, 21 comparable workloads: **9 meet the 1.05× target,
+9 are losses, 3 are within layout noise** (parse mesh, parse twitter, parse canada). Scalar
+build: 4 meet the target, 17 are losses.
+
+SIMD build (NEON), sorted by ratio:
+
+| Workload | yyjson GB/s | hyperjson GB/s | Ratio | 95% CI (launch-aware) | Layout range (8 builds) | Result |
+| --- | ---: | ---: | ---: | --- | --- | --- |
+| parse:records.json | 2.90 | 2.20 | 0.756× | [0.747, 0.762] | 0.746–0.771 | loss |
+| parse:tiny_objects.json | 2.25 | 1.68 | 0.757× | [0.752, 0.764] | 0.720–0.753 | loss |
+| write:records.json | 4.36 | 3.38 | 0.773× | [0.773, 0.774] | 0.775–0.782 | loss |
+| serde:user_records_10MB | 2.46 | 2.24 | 0.908× | [0.899, 0.924] | 0.860–0.907 | loss |
+| write:mesh.json | 2.21 | 2.02 | 0.920× | [0.918, 0.923] | 0.882–0.923 | loss |
+| write:citm_catalog.json | 17.94 | 16.65 | 0.927× | [0.925, 0.929] | 0.919–0.929 | loss |
+| write:tiny_objects.json | 2.82 | 2.69 | 0.945× | [0.941, 0.950] | 0.896–0.947 | loss |
+| write:canada.json | 1.65 | 1.57 | 0.951× | [0.950, 0.954] | 0.943–0.956 | loss |
+| parse:twitter.json | 5.25 | 5.16 | 0.988× | [0.981, 0.997] | 0.988–1.013 | within layout noise |
+| parse:citm_catalog.json | 5.54 | 5.50 | 0.992× | [0.989, 0.996] | 0.987–0.997 | loss |
+| parse:canada.json | 2.25 | 2.26 | 1.008× | [1.007, 1.010] | 0.996–1.010 | within layout noise |
+| parse:mesh.json | 1.85 | 1.92 | 1.034× | [1.014, 1.042] | 0.987–1.040 | within layout noise |
+| parse:update-center.json | 4.40 | 4.71 | 1.077× | [1.067, 1.085] | 1.057–1.094 | meets 1.05× |
+| parse:github_events.json | 5.30 | 6.10 | 1.153× | [1.149, 1.157] | 1.137–1.162 | meets 1.05× |
+| write:github_events.json | 10.17 | 12.27 | 1.206× | [1.203, 1.211] | 1.190–1.207 | meets 1.05× |
+| write:twitter.json | 9.55 | 11.71 | 1.224× | [1.221, 1.228] | 1.226–1.272 | meets 1.05× |
+| write:update-center.json | 7.40 | 10.23 | 1.380× | [1.377, 1.387] | 1.355–1.386 | meets 1.05× |
+| parse:gsoc-2018.json | 5.37 | 7.72 | 1.438× | [1.432, 1.444] | 1.406–1.452 | meets 1.05× |
+| write:strings_escape_heavy.json | 0.37 | 0.54 | 1.451× | [1.447, 1.453] | 1.443–1.464 | meets 1.05× |
+| write:gsoc-2018.json | 6.93 | 14.23 | 2.056× | [2.050, 2.062] | 1.978–2.066 | meets 1.05× |
+| parse:strings_escape_heavy.json | 0.31 | 1.12 | 3.571× | [3.563, 3.578] | 3.478–3.573 | meets 1.05× |
+
+Scalar build (`-DHYPERJSON_FORCE_SCALAR`) against yyjson's normal build (yyjson has no SIMD
+code; layout spread not measured for this build):
+
+
+| Workload | yyjson GB/s | hyperjson GB/s | Ratio | 95% CI (launch-aware) | Layout range (8 builds) | Result |
+| --- | ---: | ---: | ---: | --- | --- | --- |
+| parse:twitter.json | 5.18 | 1.91 | 0.368× | [0.367, 0.369] | not measured | loss |
+| parse:citm_catalog.json | 5.55 | 2.12 | 0.383× | [0.382, 0.383] | not measured | loss |
+| parse:github_events.json | 5.30 | 2.22 | 0.419× | [0.418, 0.420] | not measured | loss |
+| parse:gsoc-2018.json | 5.35 | 2.42 | 0.453× | [0.451, 0.454] | not measured | loss |
+| parse:update-center.json | 4.43 | 2.11 | 0.476× | [0.474, 0.477] | not measured | loss |
+| parse:tiny_objects.json | 2.36 | 1.14 | 0.480× | [0.477, 0.482] | not measured | loss |
+| parse:records.json | 2.87 | 1.39 | 0.481× | [0.478, 0.484] | not measured | loss |
+| serde:user_records_10MB | 2.52 | 1.38 | 0.544× | [0.541, 0.549] | not measured | loss |
+| parse:canada.json | 2.24 | 1.22 | 0.546× | [0.545, 0.547] | not measured | loss |
+| parse:mesh.json | 1.93 | 1.12 | 0.579× | [0.575, 0.586] | not measured | loss |
+| write:gsoc-2018.json | 6.89 | 4.24 | 0.615× | [0.614, 0.616] | not measured | loss |
+| write:records.json | 4.35 | 3.31 | 0.761× | [0.760, 0.762] | not measured | loss |
+| write:mesh.json | 2.23 | 1.79 | 0.805× | [0.803, 0.808] | not measured | loss |
+| write:canada.json | 1.65 | 1.38 | 0.838× | [0.835, 0.842] | not measured | loss |
+| write:tiny_objects.json | 2.99 | 2.70 | 0.895× | [0.891, 0.899] | not measured | loss |
+| write:citm_catalog.json | 18.01 | 16.56 | 0.919× | [0.918, 0.920] | not measured | loss |
+| write:github_events.json | 10.31 | 10.15 | 0.986× | [0.983, 0.989] | not measured | loss |
+| write:twitter.json | 9.27 | 10.15 | 1.095× | [1.092, 1.097] | not measured | meets 1.05× |
+| write:update-center.json | 7.46 | 8.39 | 1.122× | [1.116, 1.128] | not measured | meets 1.05× |
+| write:strings_escape_heavy.json | 0.37 | 0.44 | 1.171× | [1.165, 1.182] | not measured | meets 1.05× |
+| parse:strings_escape_heavy.json | 0.31 | 0.59 | 1.903× | [1.895, 1.910] | not measured | meets 1.05× |
+
+Changes from the earlier 3-launch report: with 20 launches, parse mesh moved from 0.966× to
+1.034× and parse twitter from 1.014× to 0.988×; the layout experiment shows both are within
+code-placement noise (§0 table, last two columns). No other verdict changed.
+
+**Other platforms (one CI run each, time only, not paired; BOTTLENECK_REPORT.md §3.0.1):** on
+Linux with gcc 13 hyperjson loses more widely. On x86-64 (EPYC 7763, AVX2) writes of gsoc-2018,
+records and tiny_objects run at 0.50–0.51× of yyjson, where the M5 shows 2.06×, 0.77× and 0.95×;
+on Neoverse-N2 most parses lose (0.57–0.96×). The writer's page faults on glibc are the leading
+measured explanation for the write losses. These results are as much a part of the status as
+the M5 table: the objective covers every supported architecture.
+
+**Root causes, by the counters (Neoverse-N2, BOTTLENECK_REPORT.md §3.0):** dense parsing executes
+more instructions per event than yyjson (validation alone equals yyjson's whole build; the DOM
+adds 65%); writing executes fewer instructions but stalls longer; the struct reader executes 20%
+more instructions than a hand-written visitor; the scalar tier executes 2.5–3× yyjson's
+instructions.
+
+## 1. Executive results (3-launch report at `b0b6155`, kept for the record)
 
 **hyperjson does not beat yyjson on every comparable workload.** The acceptance target
 (at least 1.05× with a 95% CI above 1.0 on every workload) is not met.
@@ -25,15 +109,15 @@ Biggest improvements during this work (paired, same harness):
 
 | Change | Workload | Before | After |
 | --- | --- | ---: | ---: |
-| escape table + fixed copies (`83aa6c2`) | serialize strings_escape_heavy, SIMD | 0.711× | 1.463× |
+| escape table + fixed copies (`b0b6155`) | serialize strings_escape_heavy, SIMD | 0.711× | 1.463× |
 | same | same, scalar build | 0.829× | 1.171× |
-| SWAR stage 1 + ASCII UTF-8 fast path (`9c779b5`) | build tree citm, scalar build | 0.185× | 0.386× |
+| SWAR stage 1 + ASCII UTF-8 fast path (`1af9354`) | build tree citm, scalar build | 0.185× | 0.386× |
 | same | build tree twitter, scalar build | 0.191× | 0.368× |
 | same | struct mapping, scalar build | 0.345× | 0.541× |
 
 Earlier in the same session, before this baseline: Dragonbox double printing, SIMD digit
 conversion, one-switch writer dispatch, compile-time serde field tables and the flat-struct
-reader (commits `042e69a` to `8fb0bb7`); those are already inside the baseline numbers.
+reader (commits `bf671cc` to `b78cabc`); those are already inside the baseline numbers.
 
 Remaining bottlenecks (evidence in BOTTLENECK_REPORT.md §3–4): on token-dense input the parser's
 event loop alone runs at yyjson's whole-tree speed, so tree building there cannot pass yyjson
@@ -50,9 +134,9 @@ by about 2×.
 ## 2. Reproducible baseline
 
 * Hardware, OS, compiler, flags, fixture hashes: BOTTLENECK_REPORT.md §1.
-* Revisions: baseline hyperjson `8fb0bb7`; final measured code `83aa6c2`; yyjson 0.10.0.
-* Raw results: `bench/results/baseline-8fb0bb7.csv` (before), `bench/results/escape-table.csv`
-  (after, measured on the code committed as `83aa6c2`), intermediate runs alongside, rejected
+* Revisions: baseline hyperjson `b78cabc`; final measured code `b0b6155`; yyjson 0.10.0.
+* Raw results: `bench/results/baseline-b78cabc.csv` (before), `bench/results/escape-table.csv`
+  (after, measured on the code committed as `b0b6155`), intermediate runs alongside, rejected
   experiments in `bench/results/experiments/`. Each `.md`/`.json` is derived from its `.csv` by
   `tools/paired_stats.py`.
 
@@ -64,7 +148,7 @@ and the intervention map (§5).
 
 ## 4. Implemented optimizations
 
-### 4.1 Portable tier: SWAR stage 1 and ASCII fast path (`9c779b5`, kept)
+### 4.1 Portable tier: SWAR stage 1 and ASCII fast path (`1af9354`, kept)
 
 * `hyperjson.hpp`: `IsaScalar::{eq, eq_or20, classify, cmask, cany}`, new `ClsTable256`;
   `validate_utf8_until`.
@@ -79,7 +163,7 @@ and the intervention map (§5).
 * Correctness: all 7 suites on native, portable, SSE4.2 (Rosetta), ASan+UBSan, and scalar with
   big-endian-style portable loads under ASan+UBSan.
 
-### 4.2 Escaping: fixed-size copies and an escape table (`83aa6c2`, kept)
+### 4.2 Escaping: fixed-size copies and an escape table (`b0b6155`, kept)
 
 * `hyperjson_write.hpp`: `escape_body`, new `EscapeShort` table.
 * Problem: between dense escapes each clean run was copied with a variable-length `memcpy`
@@ -213,7 +297,7 @@ make test                             # correctness, native SIMD tier
 make test-portable test-asan          # scalar tier; sanitizers
 make bench-paired                     # paired SIMD + scalar runs -> bench/results/paired.{csv,md,json}
 python3 -I tools/paired_stats.py bench/results/paired.csv bench/results/paired   # re-derive the report
-./bench_paired data out.csv simd 1 31 # one launch of the SIMD build
+build/bench_paired data out.csv simd 1 31 # one launch of the SIMD build
 make bench-all                        # the older single-shot benchmarks (walk, query, extract, streaming)
 ```
 
