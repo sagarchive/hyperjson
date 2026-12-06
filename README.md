@@ -67,6 +67,8 @@ c++ -std=c++20 -O3 -march=native app.cpp -o app
 
 ## Where it stands against simdjson, yyjson and sonic-rs
 
+The tree-building, serializing and struct-mapping comparisons with yyjson are measured as paired samples with bootstrap confidence intervals by `make bench-paired`; the full table, with every losing workload, is in [PERFORMANCE_REPORT.md](PERFORMANCE_REPORT.md), and the analysis behind it in [BOTTLENECK_REPORT.md](BOTTLENECK_REPORT.md).
+
 All numbers: Apple M5 (NEON), Apple clang, `-O3 -march=native`, best of 15 samples of about 20 ms. Higher is better. Every library must produce the same count and sum as yyjson on the walk and extract rows, or the row prints `MISMATCH`.
 
 **Ahead**
@@ -91,6 +93,7 @@ All numbers: Apple M5 (NEON), Apple clang, `-O3 -march=native`, best of 15 sampl
 | Build a tree, github_events.json | 4.97 | 5.30 | n/a | **6.17** (6.73 in place) | 1.16× |
 | Build a tree, update-center.json | 4.14 | 4.58 | n/a | **4.87** (5.19 in place) | 1.06× |
 | Build a tree, strings_escape_heavy.json | 0.60 | 0.32 | n/a | **1.11** | 1.85× |
+| Serialize, strings_escape_heavy.json | 0.44 | 0.37 | n/a | **0.54** | 1.46× |
 | Serialize a tree, gsoc-2018.json | 1.09 | 6.97 | n/a | **14.29** | 2.05× |
 | Serialize a tree, update-center.json | 1.66 | 7.47 | n/a | **10.77** | 1.44× |
 | Serialize a tree, twitter.json | 2.17 | 9.61 | n/a | **11.56** | 1.20× |
@@ -123,7 +126,7 @@ All numbers: Apple M5 (NEON), Apple clang, `-O3 -march=native`, best of 15 sampl
 | Serialize, records.json | 4.33 | 3.28 | 0.76× |
 | Serialize, tiny_objects.json | 3.11 | 2.63 | 0.85× |
 | Struct mapping, 10 MB of user records ³ | 2.68 GB/s (read + hand-written copy) | 2.38 GB/s | 0.89× |
-| Scalar fallback (no SIMD, `-DHYPERJSON_FORCE_SCALAR`) | about 4.5 GB/s | about 0.9 GB/s | 0.2× |
+| Scalar fallback (no SIMD, `-DHYPERJSON_FORCE_SCALAR`), building a tree | 1.9 to 5.5 GB/s | 1.1 to 2.4 GB/s | 0.37× to 0.58× |
 | Push parser, any chunk size | n/a | 0.9 to 1.1 GB/s | a capability, not a speed |
 
 Building a tree used to be the weakest part. Escaped strings were decoded eagerly into a growing buffer; they are now left in place and decoded on first read, and the tape is sized once for the worst case so no store checks capacity. That moved gsoc-2018 from 3.6 to 7.9 GB/s and github_events from 4.4 to 6.2. Token-dense documents (many tiny values per byte) are still 25% slower than yyjson. Serializing wins on text-heavy documents and is behind on documents made mostly of numbers. Doubles are printed with Dragonbox now (8.6 to 12.5 ns a double across mesh, marine_ik and canada, down from 10.5 to 16.4 ns with Schubfach), which closed part of that gap. Where the input text may be kept as written, `WriteOptions::original_numbers` copies each number's text instead, which is level with or ahead of yyjson's raw-number mode.

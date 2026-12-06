@@ -93,6 +93,9 @@ writing 0.63–1.14× (gsoc-2018 0.63×, where SIMD escape scanning is missing).
   number appears for a stage, it is the whole operation.
 * Microbenchmarks are used only to locate costs. Every change is accepted or rejected on the
   paired end-to-end benchmark.
+* The paired CIs cover sampling noise within one build. Between builds, rows whose code did
+  not change moved by up to 5% (code layout), so differences under ~5% between two builds are
+  not attributable from one run.
 
 ## 3. Workload decomposition and evidence
 
@@ -201,11 +204,11 @@ Not measured in this phase. It has no yyjson equivalent and stays a separate cap
 
 | Rank | Workloads | Root cause | Evidence | Realistic gain | Confidence | Priority |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | scalar build, every parse | bitmask emulation per byte in `IsaScalar` | ratio 0.18–0.41× (measured); cause inferred | 2–4× on scalar | medium | high (largest gap) |
+| 1 | scalar build, every parse | bitmask emulation per byte in `IsaScalar` | ratio 0.18–0.41× (measured); scalar validate-only 0.77–1.0 GB/s | 2–4× on scalar | high | **partly done** (`9c779b5`: SWAR masks + ASCII UTF-8 fast path, now 0.37–0.58×) |
 | 2 | parse records, tiny_objects | event loop cost per token (≈ yyjson's whole tree) | §3.1 item 1 (measured) | up to ~1.3× on dense input | high | high |
 | 3 | parse records, tiny_objects, citm | tape builder state in memory, counting | §3.1 items 2, 4, 5 (measured) | ≤ 1.2× on dense input | medium | medium (first attempt regressed others) |
 | 4 | write records, mesh, canada | double formatting latency in context | §3.2 items 1–3 (measured; cause inferred) | records write ~1.2× | medium | medium |
-| 5 | write strings_escape_heavy | lazy decode then re-escape | ratio 0.71× (measured); cause inferred | escape-heavy writes | medium | medium |
+| 5 | write strings_escape_heavy | per-escape variable `memcpy` call and `switch` dispatch in `escape_body` | ratio 0.71× (measured) | escape-heavy writes | high | **done** (`83aa6c2`: 1.46×) |
 | 6 | struct mapping | unknown (generic reader 20 ns/record over a hand visitor) | §3.3 (measured, unresolved) | 0.90 → ~1.1× | low | low until counters exist |
 | 7 | write tiny_objects, citm | per-element structure cost | §3.2 item 5 | ≤ 0.1× | medium | low |
 
