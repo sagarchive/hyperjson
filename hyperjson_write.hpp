@@ -409,6 +409,16 @@ struct EscapeTable {
     }
 };
 inline constexpr EscapeTable ESCAPES{};
+// The character after the backslash for the two-byte escapes; 0: written as \u00XX.
+struct EscapeShort {
+    char v[128];
+    constexpr EscapeShort() : v{} {
+        v[static_cast<size_t>('"')] = '"'; v[static_cast<size_t>('\\')] = '\\'; v[static_cast<size_t>('/')] = '/';
+        v[static_cast<size_t>('\b')] = 'b'; v[static_cast<size_t>('\f')] = 'f'; v[static_cast<size_t>('\n')] = 'n';
+        v[static_cast<size_t>('\r')] = 'r'; v[static_cast<size_t>('\t')] = 't';
+    }
+};
+inline constexpr EscapeShort ESCAPE_SHORT{};
 
 template <bool Slash, bool Uni>
 HYPERJSON_INLINE size_t clean_prefix(const uint8_t* p, size_t n) noexcept {
@@ -455,23 +465,18 @@ inline char* escape_body(const char* s, size_t n, char* out) noexcept {
     size_t i = 0;
     while (i < n) {
         const size_t k = clean_prefix<Slash, Uni>(p + i, n - i);
-        std::memcpy(out, p + i, k);
+        // A fixed 16-byte copy when 16 input bytes remain: no call for the short runs between
+        // dense escapes. In bounds: out has room for 6 bytes per input byte and at most 6 * i
+        // are used, so 6 * (n - i) >= 96 remain.
+        if (HYPERJSON_LIKELY(k <= 16 && n - i >= 16)) std::memcpy(out, p + i, 16);
+        else std::memcpy(out, p + i, k);
         out += k;
         i += k;
         if (i >= n) break;
         const uint8_t c = p[i];
         if (c < 0x80) {
-            switch (c) {
-                case '"': out[0] = '\\'; out[1] = '"'; out += 2; break;
-                case '\\': out[0] = '\\'; out[1] = '\\'; out += 2; break;
-                case '/': out[0] = '\\'; out[1] = '/'; out += 2; break;
-                case '\b': out[0] = '\\'; out[1] = 'b'; out += 2; break;
-                case '\f': out[0] = '\\'; out[1] = 'f'; out += 2; break;
-                case '\n': out[0] = '\\'; out[1] = 'n'; out += 2; break;
-                case '\r': out[0] = '\\'; out[1] = 'r'; out += 2; break;
-                case '\t': out[0] = '\\'; out[1] = 't'; out += 2; break;
-                default: out = write_u_escape(c, out); break;
-            }
+            if (const char e = ESCAPE_SHORT.v[c]) { out[0] = '\\'; out[1] = e; out += 2; }   // a table, not a switch
+            else out = write_u_escape(c, out);
             ++i;
             continue;
         }
