@@ -5,6 +5,7 @@
 !/CMakeLists.txt
 !/Makefile
 !/README.md
+!/BOTTLENECK_REPORT.md
 !/*.hpp
 !/*.cpp
 !/*.c
