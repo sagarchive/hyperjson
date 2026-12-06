@@ -100,6 +100,15 @@ and the intervention map (§5).
 * Result: +5% on canada and mesh builds, but gsoc-2018 1.44 → 1.35×, update-center 1.10 → 1.00×,
   twitter 1.02 → 0.96× (`bench/results/experiments/run-local.*`). Reverted.
 
+### 4.4 Rejected: taking adjacent events by position
+
+* Problem addressed: each event is found with `ctz` and cleared with `ev &= ev - 1`, a
+  two-operation dependency per event on ARM.
+* Change tried: when the next event must sit right after the last one (compact JSON: `:` after
+  a key, the value after `:`, the key after `,`), take it with a mask computed from the position.
+* Result (best of 40, same machine): tiny_objects tree 1.82 → 1.60 GB/s, records 2.24 → 2.14,
+  twitter 5.36 → 4.4, citm 5.60 → 4.94. Reverted.
+
 ## 5. Final benchmark comparison
 
 Ratio = hyperjson throughput / yyjson throughput, median of 93 per-pair ratios (3 launches ×
@@ -213,9 +222,10 @@ yyjson is built by the Makefile (`yyjson.o: $(CC) -O3 -march=native`).
 ## 8. Remaining opportunities, ranked
 
 1. **Event-loop cost on token-dense input** (records, tiny_objects tree building, 0.76–0.77×).
-   Evidence: an empty visitor already runs at yyjson's whole-tree speed. Needs consuming
-   certain events (colon after a key, the separator after a number) without the
-   find-next-bit sequence. High complexity; must not slow string-heavy files.
+   Evidence: an empty visitor already runs at yyjson's whole-tree speed. Taking adjacent events
+   by position (the obvious fix) was tried and made every file 10–18% slower (§4.4), so the
+   binding constraint is not the event-to-event dependency; it should be identified with
+   hardware counters (Linux x86 CI with `perf stat`) before another attempt.
 2. **Portable tier** (0.37–0.58×): a byte-driven automaton instead of bitmask emulation.
    Largest remaining ratio gap; a rewrite of the scalar path.
 3. **Double formatting in context** (records, mesh, canada serialize, 0.77–0.95×): shorten the

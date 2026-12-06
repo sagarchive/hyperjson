@@ -136,6 +136,14 @@ Findings:
    Disassembly showed 835 stack loads/stores in the 7,000-instruction inlined function: register
    pressure moved the spills instead of removing them. Rejected and reverted.
 
+6. **The event-to-event dependency (`ev &= ev - 1`, two dependent operations per event on
+   ARM) is not the binding constraint** (measured, hypothesis rejected): taking the event at a
+   known adjacent position (the `:` after a key, the value after `:`, the key after `,`) with a
+   position-derived mask made every file slower (tiny_objects 1.82 → 1.60 GB/s, twitter
+   5.36 → 4.4, validation itself 2.9 → 2.4 on tiny_objects). Reverted; the extra branch costs
+   more than the shorter chain saves. What does bind the event loop on dense input remains to be
+   found with hardware counters.
+
 Hypotheses from the brief: allocation overhead — rejected; per-object overhead and branch
 overhead — supported (event loop cost, item 1); hashing — not applicable (the tape does not hash
 keys while building); pointer chasing — rejected (the tape is written sequentially).
