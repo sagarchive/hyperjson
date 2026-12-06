@@ -7,6 +7,7 @@
 !/README.md
 !/BOTTLENECK_REPORT.md
 !/PERFORMANCE_REPORT.md
+!/BENCHMARK_METHODOLOGY.md
 !/*.hpp
 !/*.cpp
 !/*.c
@@ -29,3 +30,4 @@ __pycache__/
 *.dSYM/
 /fuzz/corpus/
 /proofs/exhaustive
+/bench/results/layout-bin/

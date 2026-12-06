@@ -17,6 +17,13 @@
  *   serde     10 MB of user records into std::vector<User>: from_json vs yyjson_read +
  *             hand-written field copy (the usual way to fill structs with yyjson)
  */
+// -DHJ_LAYOUT_PAD=n (make bench-layout): n bytes of never-executed padding at the start of
+// this file's code, which moves every function after it; the code itself is unchanged.
+#if defined(HJ_LAYOUT_PAD) && HJ_LAYOUT_PAD > 0
+#define HJ_STR2(x) #x
+#define HJ_STR(x) HJ_STR2(x)
+__asm__(".text\n.p2align 6\nhj_layout_pad:\n.space " HJ_STR(HJ_LAYOUT_PAD) ", 0\n");
+#endif
 #include "hyperjson_dom.hpp"
 #include "hyperjson_serde.hpp"
 #include "yyjson.h"
@@ -26,6 +33,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -40,6 +48,7 @@ struct User {
     std::string name;
     std::optional<std::string> email;
     bool verified = false;
+    bool operator==(const User&) const = default;
 };
 HYPERJSON_FIELDS(User, id, name, email, verified)
 
@@ -180,7 +189,9 @@ int main(int argc, char** argv) {
         std::vector<User> a, b;
         if (hyperjson::from_json(big, a) != hyperjson::Error::Ok) mismatch("from_json failed");
         yy_copy(b);
-        if (a.size() != b.size() || a[777].name != b[777].name || a[777].email != b[777].email || a[4999].id != b[4999].id) mismatch("struct contents differ");
+        if (a.size() != 50000) mismatch("from_json: wrong record count");
+        for (size_t i = 0; i < a.size(); ++i)  // every field of every record
+            if (!(a[i] == b[i])) mismatch("struct contents differ at record " + std::to_string(i));
         paired(csv, "serde:user_records_10MB", big.size(), samples,
                [&] { std::vector<User> o; if (hyperjson::from_json(big, o) != hyperjson::Error::Ok) std::abort(); },
                [&] { std::vector<User> o; yy_copy(o); });

@@ -168,15 +168,39 @@ bench_paired: bench_paired.cpp $(wildcard hyperjson*.hpp) yyjson.o
 	$(CXX) $(CXXFLAGS_NATIVE) $(TP) $< yyjson.o -o $@
 bench_paired_scalar: bench_paired.cpp $(wildcard hyperjson*.hpp) yyjson.o
 	$(CXX) $(CXXFLAGS_PORTABLE) $(TP) $< yyjson.o -o $@
-LAUNCHES ?= 3
+# Hardware counters per stage (macOS: run with sudo; Linux: perf_event_paranoid <= 2).
+bench_counters: bench_counters.cpp $(wildcard hyperjson*.hpp) yyjson.o
+	$(CXX) $(CXXFLAGS_NATIVE) $(TP) $< yyjson.o -o $@ $(if $(filter Darwin,$(shell uname -s)),-ldl,)
+bench_counters_scalar: bench_counters.cpp $(wildcard hyperjson*.hpp) yyjson.o
+	$(CXX) $(CXXFLAGS_PORTABLE) $(TP) $< yyjson.o -o $@ $(if $(filter Darwin,$(shell uname -s)),-ldl,)
+LAUNCHES ?= 20
 SAMPLES ?= 31
 PAIRED_OUT ?= bench/results/paired
 bench-paired: bench_paired bench_paired_scalar
 	mkdir -p bench/results
+	CXX="$(CXX)" CC="$(CC)" python3 -I tools/bench_meta.py $(PAIRED_OUT).meta.json launches=$(LAUNCHES) samples=$(SAMPLES) \
+	  "simd_flags=$(CXXFLAGS_NATIVE)" "scalar_flags=$(CXXFLAGS_PORTABLE)" "yyjson_flags=-O3 -march=native"
 	echo "build,launch,workload,lib,sample,ns_per_op,bytes" > $(PAIRED_OUT).csv
 	for l in $$(seq 1 $(LAUNCHES)); do \
 	  ./bench_paired data $(PAIRED_OUT).csv simd $$l $(SAMPLES) && ./bench_paired_scalar data $(PAIRED_OUT).csv scalar $$l $(SAMPLES) || exit 1; done
 	python3 -I tools/paired_stats.py $(PAIRED_OUT).csv $(PAIRED_OUT)
+
+# Build-to-build (code layout) noise: the unchanged SIMD source built with its code at
+# different offsets (padding ahead of it, two link orders); launches interleave the builds.
+LAYOUT_PADS ?= 0 16 32 48
+LAYOUT_LAUNCHES ?= 5
+LAYOUT_DIR := bench/results/layout-bin
+bench-layout: yyjson.o
+	mkdir -p $(LAYOUT_DIR)
+	for p in $(LAYOUT_PADS); do \
+	  $(CXX) $(CXXFLAGS_NATIVE) $(TP) -DHJ_LAYOUT_PAD=$$p bench_paired.cpp yyjson.o -o $(LAYOUT_DIR)/pad$$p-a || exit 1; \
+	  $(CXX) $(CXXFLAGS_NATIVE) $(TP) -DHJ_LAYOUT_PAD=$$p yyjson.o bench_paired.cpp -o $(LAYOUT_DIR)/pad$$p-b || exit 1; done
+	CXX="$(CXX)" CC="$(CC)" python3 -I tools/bench_meta.py $(PAIRED_OUT)-layout.meta.json launches=$(LAYOUT_LAUNCHES) samples=$(SAMPLES) \
+	  "pads=$(LAYOUT_PADS)" "simd_flags=$(CXXFLAGS_NATIVE)"
+	echo "build,launch,workload,lib,sample,ns_per_op,bytes" > $(PAIRED_OUT)-layout.csv
+	for l in $$(seq 1 $(LAYOUT_LAUNCHES)); do for p in $(LAYOUT_PADS); do for o in a b; do \
+	  $(LAYOUT_DIR)/pad$$p-$$o data $(PAIRED_OUT)-layout.csv layout-pad$$p-$$o $$l $(SAMPLES) || exit 1; done; done; done
+	python3 -I tools/paired_stats.py $(PAIRED_OUT)-layout.csv $(PAIRED_OUT)-layout
 
 # usage: make bench-all   (several minutes; run on a quiet machine)
 bench-all: bench_real bench_small bench_dom bench_edit bench_stream bench_mem

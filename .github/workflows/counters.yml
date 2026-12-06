@@ -1,0 +1,76 @@
+name: counters
+# Hardware counters for the paired workloads on GitHub's Linux runners (bench_counters.cpp).
+# First records whether the runner exposes a PMU at all; every result is an artifact.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [bench_counters.cpp, .github/workflows/counters.yml]
+
+jobs:
+  counters:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Machine and PMU availability
+        run: |
+          mkdir -p out
+          sudo apt-get update -q
+          sudo apt-get install -y -q g++-13 python3 linux-tools-common linux-tools-generic "linux-tools-$(uname -r)" || \
+            sudo apt-get install -y -q g++-13 python3 linux-tools-common linux-tools-generic
+          sudo sysctl -w kernel.perf_event_paranoid=-1
+          PERF=$(command -v perf || ls /usr/lib/linux-tools/*/perf | head -1)
+          echo "PERF=$PERF" >> "$GITHUB_ENV"
+          {
+            echo "== uname"; uname -a
+            echo "== lscpu"; lscpu
+            echo "== microcode"; grep -m1 microcode /proc/cpuinfo || echo none
+            echo "== flags"; grep -m1 -E '^(flags|Features)' /proc/cpuinfo
+            echo "== perf_event_paranoid"; cat /proc/sys/kernel/perf_event_paranoid
+            echo "== pmu devices"; ls /sys/bus/event_source/devices/
+            echo "== compiler"; g++-13 --version | head -1
+          } > out/machine.txt 2>&1
+          ($PERF list hw cache 2>&1 || true) > out/perf_list.txt
+          ($PERF stat -e cycles,instructions,branches,branch-misses,cache-references,cache-misses -- ls / 2>&1 || true) > out/perf_stat_probe.txt
+          cat out/machine.txt out/perf_list.txt out/perf_stat_probe.txt
+      - name: Corpora
+        run: |
+          make fetch-real
+          sha256sum data/gen/records.json data/gen/tiny_objects.json data/gen/strings_escape_heavy.json data/*.json > out/fixtures.sha256
+      - name: Build
+        run: |
+          make CXX=g++-13 CC=gcc-13 yyjson.o
+          B="g++-13 -O3 -std=c++20 -g -Ithird_party bench_counters.cpp yyjson.o"
+          $B -march=native -o bc_native
+          $B -DHYPERJSON_FORCE_SCALAR -o bc_scalar
+          if [ "$(uname -m)" = x86_64 ]; then
+            $B -msse4.2 -mpclmul -o bc_sse42
+            $B -mavx2 -mpclmul -o bc_avx2
+            grep -q avx512bw /proc/cpuinfo && $B -mavx512bw -mavx512vl -mvpclmulqdq -mpclmul -o bc_avx512 || true
+          fi
+          ls bc_*
+      - name: Counters per stage
+        run: |
+          echo "platform,build,workload,op,metric,per_op,bytes,events" > out/counters.csv
+          for b in bc_*; do echo "== $b"; ./$b data out/counters.csv "${b#bc_}" 7 2> "out/${b}.log"; cat "out/${b}.log"; done
+      - name: perf stat and perf record on the losing workloads
+        run: |
+          for sel in "tiny_objects.json parse:dom" "tiny_objects.json parse:yyjson" "tiny_objects.json parse:sax_empty" \
+                     "records.json parse:dom" "records.json parse:yyjson" "records.json write:hyperjson" "records.json write:yyjson" \
+                     "serde:from_json" "serde:hand_sax" "serde:yyjson"; do
+            tag=$(echo "$sel" | tr ' :/' '___')
+            HJ_ONLY="$sel" $PERF stat -d -d -o "out/stat_$tag.txt" ./bc_native data /dev/null native 5 2>/dev/null || true
+            HJ_ONLY="$sel" $PERF record -q -o "out/perf_$tag.data" ./bc_native data /dev/null native 5 2>/dev/null || true
+            $PERF report -i "out/perf_$tag.data" --stdio --no-children --sort symbol 2>/dev/null | head -40 > "out/report_$tag.txt" || true
+            rm -f "out/perf_$tag.data"
+          done
+          head -n 30 out/stat_*.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: counters-${{ matrix.os }}
+          path: out/
