@@ -1,0 +1,2186 @@
+[
+ {
+  "build": "scalar",
+  "workload": "parse:canada.json",
+  "pairs": 620,
+  "bytes": 2251051,
+  "hyperjson_gbps_median": 1.224,
+  "yyjson_gbps_median": 2.241,
+  "ratio_median": 0.5463,
+  "ci95": [
+   0.5458,
+   0.5465
+  ],
+  "ratio_iqr": [
+   0.5438,
+   0.5485
+  ],
+  "outliers_3mad": 78,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.5458,
+   0.5469,
+   0.5463,
+   0.5451,
+   0.547,
+   0.5418,
+   0.5469,
+   0.5462,
+   0.5457,
+   0.5486,
+   0.5481,
+   0.5443,
+   0.5423,
+   0.5473,
+   0.5441,
+   0.546,
+   0.5449,
+   0.5472,
+   0.547,
+   0.5452
+  ],
+  "launch_median_range": [
+   0.5418,
+   0.5486
+  ],
+  "ci95_launch": [
+   0.5453,
+   0.5471
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "scalar",
+  "workload": "parse:citm_catalog.json",
+  "pairs": 620,
+  "bytes": 1727204,
+  "hyperjson_gbps_median": 2.123,
+  "yyjson_gbps_median": 5.55,
+  "ratio_median": 0.3825,
+  "ci95": [
+   0.3822,
+   0.3829
+  ],
+  "ratio_iqr": [
+   0.38,
+   0.3852
+  ],
+  "outliers_3mad": 56,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.3808,
+   0.3827,
+   0.3828,
+   0.3813,
+   0.3836,
+   0.3822,
+   0.3844,
+   0.3815,
+   0.3844,
+   0.3824,
+   0.3824,
+   0.3818,
+   0.3803,
+   0.3791,
+   0.3833,
+   0.3834,
+   0.3821,
+   0.3851,
+   0.3841,
+   0.3833
+  ],
+  "launch_median_range": [
+   0.3791,
+   0.3851
+  ],
+  "ci95_launch": [
+   0.3818,
+   0.3833
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "scalar",
+  "workload": "parse:github_events.json",
+  "pairs": 620,
+  "bytes": 65132,
+  "hyperjson_gbps_median": 2.224,
+  "yyjson_gbps_median": 5.3,
+  "ratio_median": 0.4191,
+  "ci95": [
+   0.4188,
+   0.4195
+  ],
+  "ratio_iqr": [
+   0.4169,
+   0.4212
+  ],
+  "outliers_3mad": 71,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.4191,
+   0.4181,
+   0.4201,
+   0.4203,
+   0.4196,
+   0.4212,
+   0.4187,
+   0.4178,
+   0.4167,
+   0.4192,
+   0.4191,
+   0.4198,
+   0.4178,
+   0.417,
+   0.4189,
+   0.4202,
+   0.4213,
+   0.4187,
+   0.4219,
+   0.4204
+  ],
+  "launch_median_range": [
+   0.4167,
+   0.4219
+  ],
+  "ci95_launch": [
+   0.4185,
+   0.4198
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "scalar",
+  "workload": "parse:gsoc-2018.json",
+  "pairs": 620,
+  "bytes": 3327831,
+  "hyperjson_gbps_median": 2.417,
+  "yyjson_gbps_median": 5.346,
+  "ratio_median": 0.4528,
+  "ci95": [
+   0.4521,
+   0.4535
+  ],
+  "ratio_iqr": [
+   0.4473,
+   0.4581
+  ],
+  "outliers_3mad": 87,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.4497,
+   0.4547,
+   0.4526,
+   0.4503,
+   0.4544,
+   0.4548,
+   0.4521,
+   0.4532,
+   0.4551,
+   0.4549,
+   0.4538,
+   0.4525,
+   0.4505,
+   0.4481,
+   0.4538,
+   0.4547,
+   0.4501,
+   0.4528,
+   0.4532,
+   0.4525
+  ],
+  "launch_median_range": [
+   0.4481,
+   0.4551
+  ],
+  "ci95_launch": [
+   0.4514,
+   0.4539
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "scalar",
+  "workload": "parse:mesh.json",
+  "pairs": 620,
+  "bytes": 723597,
+  "hyperjson_gbps_median": 1.12,
+  "yyjson_gbps_median": 1.93,
+  "ratio_median": 0.5791,
+  "ci95": [
+   0.5778,
+   0.581
+  ],
+  "ratio_iqr": [
+   0.5709,
+   0.5965
+  ],
+  "outliers_3mad": 5,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.5804,
+   0.5707,
+   0.5882,
+   0.58,
+   0.6025,
+   0.6009,
+   0.5796,
+   0.583,
+   0.5966,
+   0.5699,
+   0.5736,
+   0.5708,
+   0.5989,
+   0.5756,
+   0.5655,
+   0.5797,
+   0.5775,
+   0.5718,
+   0.578,
+   0.5869
+  ],
+  "launch_median_range": [
+   0.5655,
+   0.6025
+  ],
+  "ci95_launch": [
+   0.5753,
+   0.5856
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "scalar",
+  "workload": "parse:records.json",
+  "pairs": 620,
+  "bytes": 3286525,
+  "hyperjson_gbps_median": 1.385,
+  "yyjson_gbps_median": 2.87,
+  "ratio_median": 0.4814,
+  "ci95": [
+   0.4804,
+   0.4825
+  ],
+  "ratio_iqr": [
+   0.4726,
+   0.4881
+  ],
+  "outliers_3mad": 43,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.4697,
+   0.4789,
+   0.4658,
+   0.4838,
+   0.485,
+   0.4706,
+   0.4927,
+   0.479,
+   0.4914,
+   0.4797,
+   0.4863,
+   0.4776,
+   0.4804,
+   0.4814,
+   0.4916,
+   0.4843,
+   0.4809,
+   0.4692,
+   0.4821,
+   0.4875
+  ],
+  "launch_median_range": [
+   0.4658,
+   0.4927
+  ],
+  "ci95_launch": [
+   0.4779,
+   0.4843
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "scalar",
+  "workload": "parse:strings_escape_heavy.json",
+  "pairs": 620,
+  "bytes": 1824486,
+  "hyperjson_gbps_median": 0.592,
+  "yyjson_gbps_median": 0.312,
+  "ratio_median": 1.903,
+  "ci95": [
+   1.8982,
+   1.9066
+  ],
+  "ratio_iqr": [
+   1.873,
+   1.9269
+  ],
+  "outliers_3mad": 15,
+  "verdict": "win",
+  "launches": 20,
+  "launch_medians": [
+   1.8863,
+   1.8881,
+   1.9034,
+   1.8878,
+   1.87,
+   1.9032,
+   1.8803,
+   1.9188,
+   1.8962,
+   1.911,
+   1.8966,
+   1.9033,
+   1.895,
+   1.8818,
+   1.9222,
+   1.9015,
+   1.9129,
+   1.9368,
+   1.9202,
+   1.9064
+  ],
+  "launch_median_range": [
+   1.87,
+   1.9368
+  ],
+  "ci95_launch": [
+   1.895,
+   1.9104
+  ],
+  "verdict_launch": "win",
+  "meets_target": true
+ },
+ {
+  "build": "scalar",
+  "workload": "parse:tiny_objects.json",
+  "pairs": 620,
+  "bytes": 1838891,
+  "hyperjson_gbps_median": 1.14,
+  "yyjson_gbps_median": 2.358,
+  "ratio_median": 0.4798,
+  "ci95": [
+   0.4789,
+   0.4806
+  ],
+  "ratio_iqr": [
+   0.4742,
+   0.4868
+  ],
+  "outliers_3mad": 84,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.4918,
+   0.4834,
+   0.4815,
+   0.482,
+   0.4797,
+   0.4838,
+   0.4751,
+   0.4714,
+   0.4915,
+   0.48,
+   0.4817,
+   0.4763,
+   0.4736,
+   0.4747,
+   0.4849,
+   0.4716,
+   0.4764,
+   0.4823,
+   0.4763,
+   0.482
+  ],
+  "launch_median_range": [
+   0.4714,
+   0.4918
+  ],
+  "ci95_launch": [
+   0.4773,
+   0.4823
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "scalar",
+  "workload": "parse:twitter.json",
+  "pairs": 620,
+  "bytes": 631514,
+  "hyperjson_gbps_median": 1.908,
+  "yyjson_gbps_median": 5.183,
+  "ratio_median": 0.3681,
+  "ci95": [
+   0.3677,
+   0.3685
+  ],
+  "ratio_iqr": [
+   0.3654,
+   0.3705
+  ],
+  "outliers_3mad": 64,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.3685,
+   0.369,
+   0.368,
+   0.3641,
+   0.368,
+   0.3719,
+   0.3692,
+   0.3705,
+   0.3681,
+   0.3681,
+   0.3667,
+   0.3669,
+   0.3689,
+   0.3668,
+   0.3659,
+   0.3688,
+   0.3764,
+   0.3676,
+   0.3679,
+   0.3673
+  ],
+  "launch_median_range": [
+   0.3641,
+   0.3764
+  ],
+  "ci95_launch": [
+   0.3672,
+   0.3689
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "scalar",
+  "workload": "parse:update-center.json",
+  "pairs": 620,
+  "bytes": 533178,
+  "hyperjson_gbps_median": 2.108,
+  "yyjson_gbps_median": 4.429,
+  "ratio_median": 0.4757,
+  "ci95": [
+   0.4751,
+   0.4766
+  ],
+  "ratio_iqr": [
+   0.4707,
+   0.4811
+  ],
+  "outliers_3mad": 52,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.4747,
+   0.4768,
+   0.4772,
+   0.4839,
+   0.4817,
+   0.4781,
+   0.4749,
+   0.4732,
+   0.4751,
+   0.4769,
+   0.4725,
+   0.4673,
+   0.4696,
+   0.4754,
+   0.4792,
+   0.48,
+   0.4707,
+   0.4782,
+   0.4764,
+   0.4754
+  ],
+  "launch_median_range": [
+   0.4673,
+   0.4839
+  ],
+  "ci95_launch": [
+   0.4738,
+   0.4774
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "scalar",
+  "workload": "serde:user_records_10MB",
+  "pairs": 620,
+  "bytes": 10166671,
+  "hyperjson_gbps_median": 1.377,
+  "yyjson_gbps_median": 2.522,
+  "ratio_median": 0.5445,
+  "ci95": [
+   0.5425,
+   0.5473
+  ],
+  "ratio_iqr": [
+   0.5337,
+   0.5653
+  ],
+  "outliers_3mad": 83,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.5566,
+   0.541,
+   0.5432,
+   0.5493,
+   0.5524,
+   0.5638,
+   0.548,
+   0.5424,
+   0.5613,
+   0.5477,
+   0.5349,
+   0.5316,
+   0.5468,
+   0.5821,
+   0.5427,
+   0.5407,
+   0.5346,
+   0.5401,
+   0.5394,
+   0.5396
+  ],
+  "launch_median_range": [
+   0.5316,
+   0.5821
+  ],
+  "ci95_launch": [
+   0.5407,
+   0.5492
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "scalar",
+  "workload": "write:canada.json",
+  "pairs": 620,
+  "bytes": 2251051,
+  "hyperjson_gbps_median": 1.382,
+  "yyjson_gbps_median": 1.645,
+  "ratio_median": 0.838,
+  "ci95": [
+   0.8368,
+   0.839
+  ],
+  "ratio_iqr": [
+   0.8326,
+   0.8439
+  ],
+  "outliers_3mad": 26,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.836,
+   0.8468,
+   0.8443,
+   0.8314,
+   0.8334,
+   0.8353,
+   0.8441,
+   0.8334,
+   0.8411,
+   0.8441,
+   0.8322,
+   0.8352,
+   0.8379,
+   0.8338,
+   0.8421,
+   0.843,
+   0.8348,
+   0.8326,
+   0.8446,
+   0.8372
+  ],
+  "launch_median_range": [
+   0.8314,
+   0.8468
+  ],
+  "ci95_launch": [
+   0.8347,
+   0.8416
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "scalar",
+  "workload": "write:citm_catalog.json",
+  "pairs": 620,
+  "bytes": 1727204,
+  "hyperjson_gbps_median": 16.56,
+  "yyjson_gbps_median": 18.007,
+  "ratio_median": 0.9188,
+  "ci95": [
+   0.9182,
+   0.9195
+  ],
+  "ratio_iqr": [
+   0.913,
+   0.9246
+  ],
+  "outliers_3mad": 124,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.9173,
+   0.9226,
+   0.9183,
+   0.9143,
+   0.9191,
+   0.9196,
+   0.9204,
+   0.9218,
+   0.9199,
+   0.9164,
+   0.9172,
+   0.9233,
+   0.9177,
+   0.9195,
+   0.9191,
+   0.9226,
+   0.9115,
+   0.9181,
+   0.9182,
+   0.9182
+  ],
+  "launch_median_range": [
+   0.9115,
+   0.9233
+  ],
+  "ci95_launch": [
+   0.9177,
+   0.9202
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "scalar",
+  "workload": "write:github_events.json",
+  "pairs": 620,
+  "bytes": 65132,
+  "hyperjson_gbps_median": 10.155,
+  "yyjson_gbps_median": 10.308,
+  "ratio_median": 0.9858,
+  "ci95": [
+   0.9847,
+   0.9868
+  ],
+  "ratio_iqr": [
+   0.9783,
+   0.9935
+  ],
+  "outliers_3mad": 48,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.9898,
+   0.9794,
+   0.9861,
+   0.9948,
+   0.9812,
+   0.9918,
+   0.989,
+   0.9803,
+   0.9961,
+   0.9812,
+   0.984,
+   0.9889,
+   0.9846,
+   0.9785,
+   0.9808,
+   0.985,
+   0.9889,
+   0.9883,
+   0.9924,
+   0.98
+  ],
+  "launch_median_range": [
+   0.9785,
+   0.9961
+  ],
+  "ci95_launch": [
+   0.9831,
+   0.9885
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "scalar",
+  "workload": "write:gsoc-2018.json",
+  "pairs": 620,
+  "bytes": 3327831,
+  "hyperjson_gbps_median": 4.237,
+  "yyjson_gbps_median": 6.894,
+  "ratio_median": 0.6149,
+  "ci95": [
+   0.6143,
+   0.6154
+  ],
+  "ratio_iqr": [
+   0.6098,
+   0.6202
+  ],
+  "outliers_3mad": 98,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.6107,
+   0.6109,
+   0.6146,
+   0.6184,
+   0.6135,
+   0.6152,
+   0.6156,
+   0.6112,
+   0.6141,
+   0.6146,
+   0.6149,
+   0.6166,
+   0.6188,
+   0.6163,
+   0.618,
+   0.6159,
+   0.6127,
+   0.6148,
+   0.6099,
+   0.6189
+  ],
+  "launch_median_range": [
+   0.6099,
+   0.6189
+  ],
+  "ci95_launch": [
+   0.6136,
+   0.6159
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "scalar",
+  "workload": "write:mesh.json",
+  "pairs": 620,
+  "bytes": 723597,
+  "hyperjson_gbps_median": 1.792,
+  "yyjson_gbps_median": 2.227,
+  "ratio_median": 0.805,
+  "ci95": [
+   0.8043,
+   0.8058
+  ],
+  "ratio_iqr": [
+   0.7997,
+   0.8118
+  ],
+  "outliers_3mad": 56,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.8126,
+   0.7997,
+   0.806,
+   0.8145,
+   0.8046,
+   0.7985,
+   0.8032,
+   0.8071,
+   0.7997,
+   0.8022,
+   0.8176,
+   0.803,
+   0.8035,
+   0.8123,
+   0.8073,
+   0.801,
+   0.8134,
+   0.8073,
+   0.7999,
+   0.8084
+  ],
+  "launch_median_range": [
+   0.7985,
+   0.8176
+  ],
+  "ci95_launch": [
+   0.8029,
+   0.8076
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "scalar",
+  "workload": "write:records.json",
+  "pairs": 620,
+  "bytes": 3286525,
+  "hyperjson_gbps_median": 3.31,
+  "yyjson_gbps_median": 4.347,
+  "ratio_median": 0.7608,
+  "ci95": [
+   0.7602,
+   0.7613
+  ],
+  "ratio_iqr": [
+   0.7572,
+   0.7653
+  ],
+  "outliers_3mad": 79,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.7582,
+   0.764,
+   0.7577,
+   0.7602,
+   0.7603,
+   0.7636,
+   0.7607,
+   0.7591,
+   0.7592,
+   0.766,
+   0.7572,
+   0.7662,
+   0.759,
+   0.7624,
+   0.7601,
+   0.7642,
+   0.7614,
+   0.7588,
+   0.773,
+   0.7605
+  ],
+  "launch_median_range": [
+   0.7572,
+   0.773
+  ],
+  "ci95_launch": [
+   0.7596,
+   0.7623
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "scalar",
+  "workload": "write:strings_escape_heavy.json",
+  "pairs": 620,
+  "bytes": 1824486,
+  "hyperjson_gbps_median": 0.436,
+  "yyjson_gbps_median": 0.372,
+  "ratio_median": 1.1711,
+  "ci95": [
+   1.1682,
+   1.1742
+  ],
+  "ratio_iqr": [
+   1.1504,
+   1.2025
+  ],
+  "outliers_3mad": 67,
+  "verdict": "win",
+  "launches": 20,
+  "launch_medians": [
+   1.1625,
+   1.193,
+   1.1881,
+   1.2081,
+   1.1832,
+   1.164,
+   1.1504,
+   1.164,
+   1.1551,
+   1.162,
+   1.1861,
+   1.1601,
+   1.247,
+   1.1703,
+   1.1789,
+   1.1866,
+   1.168,
+   1.1602,
+   1.1387,
+   1.1975
+  ],
+  "launch_median_range": [
+   1.1387,
+   1.247
+  ],
+  "ci95_launch": [
+   1.1647,
+   1.1821
+  ],
+  "verdict_launch": "win",
+  "meets_target": true
+ },
+ {
+  "build": "scalar",
+  "workload": "write:tiny_objects.json",
+  "pairs": 620,
+  "bytes": 1838891,
+  "hyperjson_gbps_median": 2.7,
+  "yyjson_gbps_median": 2.991,
+  "ratio_median": 0.8949,
+  "ci95": [
+   0.893,
+   0.8968
+  ],
+  "ratio_iqr": [
+   0.8851,
+   0.9165
+  ],
+  "outliers_3mad": 127,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.8861,
+   0.8901,
+   0.893,
+   0.9083,
+   0.886,
+   0.9025,
+   0.9046,
+   0.8919,
+   0.8969,
+   0.8961,
+   0.8911,
+   0.8896,
+   0.8946,
+   0.9239,
+   0.902,
+   0.899,
+   0.8945,
+   0.8968,
+   0.8916,
+   0.8958
+  ],
+  "launch_median_range": [
+   0.886,
+   0.9239
+  ],
+  "ci95_launch": [
+   0.8913,
+   0.8992
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "scalar",
+  "workload": "write:twitter.json",
+  "pairs": 620,
+  "bytes": 631514,
+  "hyperjson_gbps_median": 10.148,
+  "yyjson_gbps_median": 9.271,
+  "ratio_median": 1.0946,
+  "ci95": [
+   1.0935,
+   1.0959
+  ],
+  "ratio_iqr": [
+   1.0865,
+   1.1021
+  ],
+  "outliers_3mad": 64,
+  "verdict": "win",
+  "launches": 20,
+  "launch_medians": [
+   1.0894,
+   1.0946,
+   1.0957,
+   1.0939,
+   1.0964,
+   1.0945,
+   1.0977,
+   1.1005,
+   1.0865,
+   1.1005,
+   1.0917,
+   1.092,
+   1.0974,
+   1.0977,
+   1.0939,
+   1.0912,
+   1.0801,
+   1.0843,
+   1.0997,
+   1.0973
+  ],
+  "launch_median_range": [
+   1.0801,
+   1.1005
+  ],
+  "ci95_launch": [
+   1.0921,
+   1.0969
+  ],
+  "verdict_launch": "win",
+  "meets_target": true
+ },
+ {
+  "build": "scalar",
+  "workload": "write:update-center.json",
+  "pairs": 620,
+  "bytes": 533178,
+  "hyperjson_gbps_median": 8.388,
+  "yyjson_gbps_median": 7.463,
+  "ratio_median": 1.1223,
+  "ci95": [
+   1.1197,
+   1.1244
+  ],
+  "ratio_iqr": [
+   1.1088,
+   1.1362
+  ],
+  "outliers_3mad": 43,
+  "verdict": "win",
+  "launches": 20,
+  "launch_medians": [
+   1.1074,
+   1.1359,
+   1.1305,
+   1.143,
+   1.1187,
+   1.1275,
+   1.1332,
+   1.122,
+   1.1334,
+   1.117,
+   1.1099,
+   1.1212,
+   1.1126,
+   1.1363,
+   1.1161,
+   1.1258,
+   1.1122,
+   1.1046,
+   1.1257,
+   1.1075
+  ],
+  "launch_median_range": [
+   1.1046,
+   1.143
+  ],
+  "ci95_launch": [
+   1.1161,
+   1.1277
+  ],
+  "verdict_launch": "win",
+  "meets_target": true
+ },
+ {
+  "build": "simd",
+  "workload": "parse:canada.json",
+  "pairs": 620,
+  "bytes": 2251051,
+  "hyperjson_gbps_median": 2.264,
+  "yyjson_gbps_median": 2.247,
+  "ratio_median": 1.0085,
+  "ci95": [
+   1.0078,
+   1.0094
+  ],
+  "ratio_iqr": [
+   1.0029,
+   1.014
+  ],
+  "outliers_3mad": 91,
+  "verdict": "win",
+  "launches": 20,
+  "launch_medians": [
+   1.01,
+   1.0079,
+   1.0119,
+   1.0081,
+   1.0128,
+   1.0047,
+   1.0051,
+   1.0025,
+   1.0072,
+   1.01,
+   1.0075,
+   1.0093,
+   1.0081,
+   1.0128,
+   1.0109,
+   1.0108,
+   1.0096,
+   1.0022,
+   1.0098,
+   1.0039
+  ],
+  "launch_median_range": [
+   1.0022,
+   1.0128
+  ],
+  "ci95_launch": [
+   1.0068,
+   1.01
+  ],
+  "verdict_launch": "win",
+  "meets_target": false
+ },
+ {
+  "build": "simd",
+  "workload": "parse:citm_catalog.json",
+  "pairs": 620,
+  "bytes": 1727204,
+  "hyperjson_gbps_median": 5.502,
+  "yyjson_gbps_median": 5.541,
+  "ratio_median": 0.9923,
+  "ci95": [
+   0.9912,
+   0.9938
+  ],
+  "ratio_iqr": [
+   0.9848,
+   1.0004
+  ],
+  "outliers_3mad": 84,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   1.0021,
+   0.9974,
+   0.9948,
+   0.9873,
+   0.9904,
+   0.9757,
+   0.9937,
+   0.998,
+   1.0001,
+   0.9858,
+   0.9993,
+   0.9984,
+   0.993,
+   0.9761,
+   0.997,
+   0.9893,
+   0.9913,
+   0.988,
+   0.9782,
+   0.9926
+  ],
+  "launch_median_range": [
+   0.9757,
+   1.0021
+  ],
+  "ci95_launch": [
+   0.989,
+   0.996
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "simd",
+  "workload": "parse:github_events.json",
+  "pairs": 620,
+  "bytes": 65132,
+  "hyperjson_gbps_median": 6.104,
+  "yyjson_gbps_median": 5.303,
+  "ratio_median": 1.1532,
+  "ci95": [
+   1.1516,
+   1.1547
+  ],
+  "ratio_iqr": [
+   1.1447,
+   1.1628
+  ],
+  "outliers_3mad": 56,
+  "verdict": "win",
+  "launches": 20,
+  "launch_medians": [
+   1.1559,
+   1.1628,
+   1.1493,
+   1.1483,
+   1.1446,
+   1.1515,
+   1.1489,
+   1.1568,
+   1.1623,
+   1.1459,
+   1.1599,
+   1.1685,
+   1.1481,
+   1.1447,
+   1.1605,
+   1.1587,
+   1.1581,
+   1.1525,
+   1.1449,
+   1.1651
+  ],
+  "launch_median_range": [
+   1.1446,
+   1.1685
+  ],
+  "ci95_launch": [
+   1.1495,
+   1.1571
+  ],
+  "verdict_launch": "win",
+  "meets_target": true
+ },
+ {
+  "build": "simd",
+  "workload": "parse:gsoc-2018.json",
+  "pairs": 620,
+  "bytes": 3327831,
+  "hyperjson_gbps_median": 7.719,
+  "yyjson_gbps_median": 5.373,
+  "ratio_median": 1.4382,
+  "ci95": [
+   1.4348,
+   1.442
+  ],
+  "ratio_iqr": [
+   1.4089,
+   1.4597
+  ],
+  "outliers_3mad": 76,
+  "verdict": "win",
+  "launches": 20,
+  "launch_medians": [
+   1.4339,
+   1.4436,
+   1.42,
+   1.4349,
+   1.4442,
+   1.4008,
+   1.44,
+   1.4516,
+   1.4476,
+   1.4313,
+   1.4527,
+   1.4489,
+   1.4344,
+   1.4218,
+   1.4439,
+   1.3681,
+   1.4452,
+   1.4314,
+   1.4192,
+   1.4499
+  ],
+  "launch_median_range": [
+   1.3681,
+   1.4527
+  ],
+  "ci95_launch": [
+   1.4321,
+   1.4436
+  ],
+  "verdict_launch": "win",
+  "meets_target": true
+ },
+ {
+  "build": "simd",
+  "workload": "parse:mesh.json",
+  "pairs": 620,
+  "bytes": 723597,
+  "hyperjson_gbps_median": 1.918,
+  "yyjson_gbps_median": 1.848,
+  "ratio_median": 1.0343,
+  "ci95": [
+   1.0302,
+   1.0375
+  ],
+  "ratio_iqr": [
+   0.9915,
+   1.0474
+  ],
+  "outliers_3mad": 91,
+  "verdict": "win",
+  "launches": 20,
+  "launch_medians": [
+   1.0424,
+   1.0511,
+   1.0405,
+   1.0019,
+   0.9802,
+   1.0342,
+   0.9808,
+   1.0434,
+   1.051,
+   1.0484,
+   1.0033,
+   0.9813,
+   1.019,
+   1.033,
+   1.0357,
+   1.0337,
+   1.0447,
+   1.0066,
+   1.0179,
+   1.0126
+  ],
+  "launch_median_range": [
+   0.9802,
+   1.0511
+  ],
+  "ci95_launch": [
+   1.0141,
+   1.0423
+  ],
+  "verdict_launch": "win",
+  "meets_target": false
+ },
+ {
+  "build": "simd",
+  "workload": "parse:records.json",
+  "pairs": 620,
+  "bytes": 3286525,
+  "hyperjson_gbps_median": 2.199,
+  "yyjson_gbps_median": 2.896,
+  "ratio_median": 0.7563,
+  "ci95": [
+   0.7533,
+   0.7583
+  ],
+  "ratio_iqr": [
+   0.7375,
+   0.7683
+  ],
+  "outliers_3mad": 34,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.7262,
+   0.73,
+   0.7492,
+   0.7634,
+   0.7419,
+   0.7503,
+   0.7662,
+   0.7639,
+   0.7675,
+   0.7493,
+   0.7317,
+   0.7522,
+   0.7668,
+   0.7547,
+   0.7696,
+   0.7461,
+   0.7424,
+   0.7393,
+   0.7609,
+   0.7758
+  ],
+  "launch_median_range": [
+   0.7262,
+   0.7758
+  ],
+  "ci95_launch": [
+   0.747,
+   0.7618
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "simd",
+  "workload": "parse:strings_escape_heavy.json",
+  "pairs": 620,
+  "bytes": 1824486,
+  "hyperjson_gbps_median": 1.116,
+  "yyjson_gbps_median": 0.312,
+  "ratio_median": 3.5705,
+  "ci95": [
+   3.5665,
+   3.5748
+  ],
+  "ratio_iqr": [
+   3.5365,
+   3.6045
+  ],
+  "outliers_3mad": 58,
+  "verdict": "win",
+  "launches": 20,
+  "launch_medians": [
+   3.5506,
+   3.5474,
+   3.6157,
+   3.5584,
+   3.582,
+   3.5605,
+   3.5677,
+   3.5787,
+   3.595,
+   3.569,
+   3.5738,
+   3.5702,
+   3.563,
+   3.5851,
+   3.5756,
+   3.558,
+   3.5633,
+   3.6206,
+   3.5767,
+   3.5723
+  ],
+  "launch_median_range": [
+   3.5474,
+   3.6206
+  ],
+  "ci95_launch": [
+   3.5635,
+   3.5783
+  ],
+  "verdict_launch": "win",
+  "meets_target": true
+ },
+ {
+  "build": "simd",
+  "workload": "parse:tiny_objects.json",
+  "pairs": 620,
+  "bytes": 1838891,
+  "hyperjson_gbps_median": 1.683,
+  "yyjson_gbps_median": 2.253,
+  "ratio_median": 0.7572,
+  "ci95": [
+   0.7558,
+   0.7592
+  ],
+  "ratio_iqr": [
+   0.7412,
+   0.7726
+  ],
+  "outliers_3mad": 50,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.7696,
+   0.7538,
+   0.7753,
+   0.7618,
+   0.7565,
+   0.7658,
+   0.7287,
+   0.7934,
+   0.7645,
+   0.7394,
+   0.7255,
+   0.7507,
+   0.7674,
+   0.7587,
+   0.748,
+   0.7803,
+   0.756,
+   0.7345,
+   0.7577,
+   0.7874
+  ],
+  "launch_median_range": [
+   0.7255,
+   0.7934
+  ],
+  "ci95_launch": [
+   0.7519,
+   0.7638
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "simd",
+  "workload": "parse:twitter.json",
+  "pairs": 620,
+  "bytes": 631514,
+  "hyperjson_gbps_median": 5.16,
+  "yyjson_gbps_median": 5.246,
+  "ratio_median": 0.9884,
+  "ci95": [
+   0.9854,
+   0.9909
+  ],
+  "ratio_iqr": [
+   0.9759,
+   1.003
+  ],
+  "outliers_3mad": 35,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.9891,
+   1.001,
+   0.9848,
+   0.9779,
+   0.9892,
+   1.0023,
+   0.9892,
+   0.9908,
+   1.0096,
+   0.9784,
+   1.0013,
+   0.975,
+   0.9755,
+   0.9775,
+   1.0011,
+   0.9774,
+   1.0021,
+   0.9793,
+   0.9795,
+   1.0016
+  ],
+  "launch_median_range": [
+   0.975,
+   1.0096
+  ],
+  "ci95_launch": [
+   0.9814,
+   0.9972
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "simd",
+  "workload": "parse:update-center.json",
+  "pairs": 620,
+  "bytes": 533178,
+  "hyperjson_gbps_median": 4.707,
+  "yyjson_gbps_median": 4.397,
+  "ratio_median": 1.0771,
+  "ci95": [
+   1.0735,
+   1.0798
+  ],
+  "ratio_iqr": [
+   1.0562,
+   1.0951
+  ],
+  "outliers_3mad": 49,
+  "verdict": "win",
+  "launches": 20,
+  "launch_medians": [
+   1.0926,
+   1.0871,
+   1.0663,
+   1.077,
+   1.0695,
+   1.0765,
+   1.0794,
+   1.0872,
+   1.1031,
+   1.061,
+   1.0949,
+   1.0946,
+   1.0683,
+   1.0512,
+   1.0633,
+   1.0632,
+   1.0957,
+   1.0686,
+   1.0327,
+   1.0769
+  ],
+  "launch_median_range": [
+   1.0327,
+   1.1031
+  ],
+  "ci95_launch": [
+   1.0672,
+   1.0855
+  ],
+  "verdict_launch": "win",
+  "meets_target": true
+ },
+ {
+  "build": "simd",
+  "workload": "serde:user_records_10MB",
+  "pairs": 620,
+  "bytes": 10166671,
+  "hyperjson_gbps_median": 2.242,
+  "yyjson_gbps_median": 2.456,
+  "ratio_median": 0.9085,
+  "ci95": [
+   0.9048,
+   0.9156
+  ],
+  "ratio_iqr": [
+   0.8852,
+   0.9573
+  ],
+  "outliers_3mad": 96,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   1.0032,
+   0.9028,
+   0.9659,
+   0.8872,
+   0.8867,
+   0.906,
+   0.8919,
+   0.9109,
+   0.9422,
+   0.8842,
+   0.9253,
+   0.9102,
+   1.0082,
+   0.9408,
+   0.9003,
+   0.9062,
+   0.8865,
+   0.9271,
+   0.9433,
+   0.8954
+  ],
+  "launch_median_range": [
+   0.8842,
+   1.0082
+  ],
+  "ci95_launch": [
+   0.8989,
+   0.9238
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "simd",
+  "workload": "write:canada.json",
+  "pairs": 620,
+  "bytes": 2251051,
+  "hyperjson_gbps_median": 1.573,
+  "yyjson_gbps_median": 1.654,
+  "ratio_median": 0.9514,
+  "ci95": [
+   0.9507,
+   0.9522
+  ],
+  "ratio_iqr": [
+   0.9469,
+   0.9569
+  ],
+  "outliers_3mad": 64,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.9523,
+   0.9538,
+   0.9478,
+   0.9482,
+   0.9614,
+   0.9542,
+   0.9492,
+   0.9496,
+   0.9546,
+   0.9508,
+   0.9498,
+   0.9585,
+   0.9476,
+   0.9481,
+   0.9497,
+   0.9494,
+   0.9501,
+   0.956,
+   0.9515,
+   0.949
+  ],
+  "launch_median_range": [
+   0.9476,
+   0.9614
+  ],
+  "ci95_launch": [
+   0.9496,
+   0.9537
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "simd",
+  "workload": "write:citm_catalog.json",
+  "pairs": 620,
+  "bytes": 1727204,
+  "hyperjson_gbps_median": 16.654,
+  "yyjson_gbps_median": 17.936,
+  "ratio_median": 0.927,
+  "ci95": [
+   0.9261,
+   0.9281
+  ],
+  "ratio_iqr": [
+   0.9204,
+   0.9341
+  ],
+  "outliers_3mad": 108,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.9267,
+   0.9268,
+   0.9287,
+   0.9243,
+   0.9238,
+   0.9326,
+   0.9272,
+   0.9264,
+   0.9345,
+   0.9329,
+   0.9288,
+   0.9292,
+   0.9251,
+   0.927,
+   0.9297,
+   0.9292,
+   0.9222,
+   0.9279,
+   0.9224,
+   0.921
+  ],
+  "launch_median_range": [
+   0.921,
+   0.9345
+  ],
+  "ci95_launch": [
+   0.9252,
+   0.9288
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "simd",
+  "workload": "write:github_events.json",
+  "pairs": 620,
+  "bytes": 65132,
+  "hyperjson_gbps_median": 12.27,
+  "yyjson_gbps_median": 10.172,
+  "ratio_median": 1.2063,
+  "ci95": [
+   1.2053,
+   1.2077
+  ],
+  "ratio_iqr": [
+   1.195,
+   1.2182
+  ],
+  "outliers_3mad": 77,
+  "verdict": "win",
+  "launches": 20,
+  "launch_medians": [
+   1.2026,
+   1.209,
+   1.2146,
+   1.2057,
+   1.2058,
+   1.2221,
+   1.2068,
+   1.203,
+   1.2109,
+   1.2051,
+   1.2011,
+   1.1964,
+   1.205,
+   1.1795,
+   1.2009,
+   1.2244,
+   1.2172,
+   1.223,
+   1.2455,
+   1.1905
+  ],
+  "launch_median_range": [
+   1.1795,
+   1.2455
+  ],
+  "ci95_launch": [
+   1.2029,
+   1.2106
+  ],
+  "verdict_launch": "win",
+  "meets_target": true
+ },
+ {
+  "build": "simd",
+  "workload": "write:gsoc-2018.json",
+  "pairs": 620,
+  "bytes": 3327831,
+  "hyperjson_gbps_median": 14.231,
+  "yyjson_gbps_median": 6.929,
+  "ratio_median": 2.0561,
+  "ci95": [
+   2.0529,
+   2.0588
+  ],
+  "ratio_iqr": [
+   2.0278,
+   2.0779
+  ],
+  "outliers_3mad": 79,
+  "verdict": "win",
+  "launches": 20,
+  "launch_medians": [
+   2.0513,
+   2.0581,
+   2.0505,
+   2.0544,
+   2.0648,
+   2.0529,
+   2.0639,
+   2.0626,
+   2.0619,
+   2.055,
+   2.0651,
+   2.0577,
+   2.058,
+   2.0087,
+   2.0646,
+   2.0594,
+   2.0585,
+   2.0617,
+   2.0534,
+   2.0544
+  ],
+  "launch_median_range": [
+   2.0087,
+   2.0651
+  ],
+  "ci95_launch": [
+   2.0505,
+   2.0615
+  ],
+  "verdict_launch": "win",
+  "meets_target": true
+ },
+ {
+  "build": "simd",
+  "workload": "write:mesh.json",
+  "pairs": 620,
+  "bytes": 723597,
+  "hyperjson_gbps_median": 2.025,
+  "yyjson_gbps_median": 2.206,
+  "ratio_median": 0.9199,
+  "ci95": [
+   0.9191,
+   0.9208
+  ],
+  "ratio_iqr": [
+   0.9139,
+   0.93
+  ],
+  "outliers_3mad": 95,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.9214,
+   0.9136,
+   0.9235,
+   0.9169,
+   0.9194,
+   0.9308,
+   0.9182,
+   0.9222,
+   0.9205,
+   0.9147,
+   0.9224,
+   0.9194,
+   0.9225,
+   0.9235,
+   0.9347,
+   0.9217,
+   0.9149,
+   0.9275,
+   0.9179,
+   0.9233
+  ],
+  "launch_median_range": [
+   0.9136,
+   0.9347
+  ],
+  "ci95_launch": [
+   0.9181,
+   0.9226
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "simd",
+  "workload": "write:records.json",
+  "pairs": 620,
+  "bytes": 3286525,
+  "hyperjson_gbps_median": 3.376,
+  "yyjson_gbps_median": 4.361,
+  "ratio_median": 0.7735,
+  "ci95": [
+   0.7731,
+   0.7741
+  ],
+  "ratio_iqr": [
+   0.7702,
+   0.7782
+  ],
+  "outliers_3mad": 101,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.7768,
+   0.7722,
+   0.7738,
+   0.7722,
+   0.773,
+   0.7777,
+   0.7728,
+   0.7722,
+   0.7735,
+   0.7731,
+   0.775,
+   0.7738,
+   0.7729,
+   0.7731,
+   0.773,
+   0.7726,
+   0.7727,
+   0.7746,
+   0.7814,
+   0.7737
+  ],
+  "launch_median_range": [
+   0.7722,
+   0.7814
+  ],
+  "ci95_launch": [
+   0.7728,
+   0.7743
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "simd",
+  "workload": "write:strings_escape_heavy.json",
+  "pairs": 620,
+  "bytes": 1824486,
+  "hyperjson_gbps_median": 0.541,
+  "yyjson_gbps_median": 0.372,
+  "ratio_median": 1.4507,
+  "ci95": [
+   1.4485,
+   1.4521
+  ],
+  "ratio_iqr": [
+   1.4377,
+   1.4611
+  ],
+  "outliers_3mad": 73,
+  "verdict": "win",
+  "launches": 20,
+  "launch_medians": [
+   1.4524,
+   1.4538,
+   1.4506,
+   1.4485,
+   1.4569,
+   1.4681,
+   1.4528,
+   1.4491,
+   1.4505,
+   1.4548,
+   1.4507,
+   1.4481,
+   1.4374,
+   1.4089,
+   1.4467,
+   1.4451,
+   1.4548,
+   1.4377,
+   1.4469,
+   1.4516
+  ],
+  "launch_median_range": [
+   1.4089,
+   1.4681
+  ],
+  "ci95_launch": [
+   1.447,
+   1.4532
+  ],
+  "verdict_launch": "win",
+  "meets_target": true
+ },
+ {
+  "build": "simd",
+  "workload": "write:tiny_objects.json",
+  "pairs": 620,
+  "bytes": 1838891,
+  "hyperjson_gbps_median": 2.686,
+  "yyjson_gbps_median": 2.823,
+  "ratio_median": 0.9453,
+  "ci95": [
+   0.943,
+   0.9477
+  ],
+  "ratio_iqr": [
+   0.9316,
+   0.9703
+  ],
+  "outliers_3mad": 106,
+  "verdict": "lose",
+  "launches": 20,
+  "launch_medians": [
+   0.9495,
+   0.9433,
+   0.9494,
+   0.9375,
+   0.9757,
+   0.9483,
+   0.9629,
+   0.9421,
+   0.9612,
+   0.9437,
+   0.9472,
+   0.9508,
+   0.9257,
+   0.9424,
+   0.9384,
+   0.9415,
+   0.9343,
+   0.9175,
+   0.9358,
+   0.948
+  ],
+  "launch_median_range": [
+   0.9175,
+   0.9757
+  ],
+  "ci95_launch": [
+   0.9413,
+   0.9495
+  ],
+  "verdict_launch": "lose",
+  "meets_target": false
+ },
+ {
+  "build": "simd",
+  "workload": "write:twitter.json",
+  "pairs": 620,
+  "bytes": 631514,
+  "hyperjson_gbps_median": 11.706,
+  "yyjson_gbps_median": 9.55,
+  "ratio_median": 1.2243,
+  "ci95": [
+   1.2232,
+   1.2264
+  ],
+  "ratio_iqr": [
+   1.2151,
+   1.2363
+  ],
+  "outliers_3mad": 70,
+  "verdict": "win",
+  "launches": 20,
+  "launch_medians": [
+   1.2189,
+   1.22,
+   1.2225,
+   1.2335,
+   1.2268,
+   1.231,
+   1.2205,
+   1.2178,
+   1.2263,
+   1.227,
+   1.2276,
+   1.2298,
+   1.2299,
+   1.2024,
+   1.242,
+   1.2197,
+   1.2228,
+   1.2587,
+   1.2142,
+   1.229
+  ],
+  "launch_median_range": [
+   1.2024,
+   1.2587
+  ],
+  "ci95_launch": [
+   1.2212,
+   1.2285
+  ],
+  "verdict_launch": "win",
+  "meets_target": true
+ },
+ {
+  "build": "simd",
+  "workload": "write:update-center.json",
+  "pairs": 620,
+  "bytes": 533178,
+  "hyperjson_gbps_median": 10.233,
+  "yyjson_gbps_median": 7.398,
+  "ratio_median": 1.3804,
+  "ci95": [
+   1.3791,
+   1.3836
+  ],
+  "ratio_iqr": [
+   1.3651,
+   1.3996
+  ],
+  "outliers_3mad": 93,
+  "verdict": "win",
+  "launches": 20,
+  "launch_medians": [
+   1.3754,
+   1.3982,
+   1.3845,
+   1.3803,
+   1.3912,
+   1.3715,
+   1.3907,
+   1.3769,
+   1.3663,
+   1.3904,
+   1.3954,
+   1.3967,
+   1.3708,
+   1.3577,
+   1.3931,
+   1.3784,
+   1.3718,
+   1.3802,
+   1.381,
+   1.3764
+  ],
+  "launch_median_range": [
+   1.3577,
+   1.3982
+  ],
+  "ci95_launch": [
+   1.3768,
+   1.3868
+  ],
+  "verdict_launch": "win",
+  "meets_target": true
+ }
+]

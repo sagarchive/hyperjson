@@ -1,0 +1,17 @@
+# started on Sun Dec  6 16:43:48 2026
+
+
+ Performance counter stats for './bc_native data /dev/null native 5':
+
+                 3      context-switches                 #     13.6 cs/sec  cs_per_second     
+                 1      cpu-migrations                   #      4.5 migrations/sec  migrations_per_second
+             23565      page-faults                      # 106669.6 faults/sec  page_faults_per_second
+            220.92 msec task-clock                       #      1.0 CPUs  CPUs_utilized       
+   <not supported>      cpu-cycles                       #      nan GHz  cycles_frequency     
+
+       0.225665438 seconds time elapsed
+
+       0.173721000 seconds user
+       0.051916000 seconds sys
+
+

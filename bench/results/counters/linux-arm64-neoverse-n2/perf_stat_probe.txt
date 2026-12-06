@@ -1,0 +1,41 @@
+bin
+bin.usr-is-merged
+boot
+dev
+etc
+home
+imagegeneration
+lib
+lib.usr-is-merged
+lost+found
+media
+mnt
+opt
+proc
+root
+run
+sbin
+sbin.usr-is-merged
+snap
+srv
+swapfile
+sys
+tmp
+usr
+var
+
+ Performance counter stats for 'ls /':
+
+           2131375      cycles                                                                
+           2270174      instructions                                                          
+            421834      branches                                                              
+             17480      branch-misses                                                         
+            806227      cache-references                                                      
+             13693      cache-misses                                                          
+
+       0.001295494 seconds time elapsed
+
+       0.000000000 seconds user
+       0.001365000 seconds sys
+
+
