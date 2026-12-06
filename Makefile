@@ -162,6 +162,22 @@ bench_real bench_small bench_dom bench_stream bench_mem: %: %.cpp $(wildcard hyp
 bench_edit: bench_edit.cpp $(wildcard hyperjson*.hpp) yyjson.o
 	$(CXX) $(CXXFLAGS_NATIVE) $(TP) $< yyjson.o -o $@
 
+# Paired hyperjson / yyjson samples (alternating order, raw rows in CSV) for both the SIMD and
+# the scalar build, then medians, paired bootstrap 95% CIs and verdicts (tools/paired_stats.py).
+bench_paired: bench_paired.cpp $(wildcard hyperjson*.hpp) yyjson.o
+	$(CXX) $(CXXFLAGS_NATIVE) $(TP) $< yyjson.o -o $@
+bench_paired_scalar: bench_paired.cpp $(wildcard hyperjson*.hpp) yyjson.o
+	$(CXX) $(CXXFLAGS_PORTABLE) $(TP) $< yyjson.o -o $@
+LAUNCHES ?= 3
+SAMPLES ?= 31
+PAIRED_OUT ?= bench/results/paired
+bench-paired: bench_paired bench_paired_scalar
+	mkdir -p bench/results
+	echo "build,launch,workload,lib,sample,ns_per_op,bytes" > $(PAIRED_OUT).csv
+	for l in $$(seq 1 $(LAUNCHES)); do \
+	  ./bench_paired data $(PAIRED_OUT).csv simd $$l $(SAMPLES) && ./bench_paired_scalar data $(PAIRED_OUT).csv scalar $$l $(SAMPLES) || exit 1; done
+	python3 -I tools/paired_stats.py $(PAIRED_OUT).csv $(PAIRED_OUT)
+
 # usage: make bench-all   (several minutes; run on a quiet machine)
 bench-all: bench_real bench_small bench_dom bench_edit bench_stream bench_mem
 	./bench_real data
