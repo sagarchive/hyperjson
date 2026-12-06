@@ -458,6 +458,7 @@ HYPERJSON_INLINE uint64_t compute_escaped_mask(uint64_t bs, uint64_t& prev_escap
 // or SIZE_MAX if the bytes are invalid or a sequence is truncated at n.
 inline size_t validate_utf8_until(const uint8_t* s, size_t i, size_t stop, size_t n) noexcept {
     while (i < stop) {
+        if (i + 8 <= stop && (load_le64(s + i) & 0x8080808080808080ULL) == 0) { i += 8; continue; }  // 8 ASCII bytes
         uint8_t c = s[i];
         if (c < 0x80) {
             ++i;
@@ -843,11 +844,20 @@ HYPERJSON_INLINE uint64_t prefix_xor_x86(uint64_t x) noexcept {
 }
 #endif
 
+// The portable tier: no intrinsics, eight bytes per 64-bit word (SWAR). A byte's class comes
+// from one 256-entry table; a mask over 64 bytes is built word by word with an exact
+// zero-byte test and a multiply that gathers the eight flag bits into one byte.
+struct ClsTable256 {
+    uint8_t v[256];
+    constexpr ClsTable256() : v{} { for (int i = 0; i < 256; ++i) v[i] = static_cast<uint8_t>(CLS_LO[i & 15] & CLS_HI[i >> 4]); }
+};
+inline constexpr ClsTable256 CLS_256{};
+
 struct IsaScalar {
     static constexpr const char* name = "scalar";
     static constexpr bool kIncrementalUtf8 = false;
     struct Block { const uint8_t* p; };
-    struct Cls { uint8_t c[64]; };
+    struct Cls { uint64_t w[8]; };   // the class byte of input byte 8*i + j is byte j of w[i]
     struct Utf8 {
         static constexpr size_t kSeed = 0;
         void block(const uint8_t*, bool) noexcept {}
@@ -855,30 +865,40 @@ struct IsaScalar {
         bool body_ok() const noexcept { return true; }
         bool is_ok() const noexcept { return true; }
     };
+    // Bit j of the result = byte j of x is nonzero (exact: no borrow crosses bytes).
+    static HYPERJSON_INLINE uint64_t nonzero_bits(uint64_t x) noexcept {
+        const uint64_t h = (((x & bytes_of(0x7F)) + bytes_of(0x7F)) | x) & bytes_of(0x80);
+        return ((h >> 7) * 0x0102040810204080ULL) >> 56;   // bits 7, 15, .. 63 -> bits 0..7
+    }
     static HYPERJSON_INLINE Block load(const uint8_t* p) noexcept { return {p}; }
     static HYPERJSON_INLINE uint64_t eq(const Block& b, uint8_t c) noexcept {
         uint64_t m = 0;
-        for (int i = 0; i < 64; ++i) m |= static_cast<uint64_t>(b.p[i] == c) << i;
+        for (int i = 0; i < 8; ++i) m |= (~nonzero_bits(load_le64(b.p + 8 * i) ^ bytes_of(c)) & 0xFF) << (8 * i);
         return m;
     }
     static HYPERJSON_INLINE uint64_t eq_or20(const Block& b, uint8_t c) noexcept {
         uint64_t m = 0;
-        for (int i = 0; i < 64; ++i) m |= static_cast<uint64_t>((b.p[i] | 0x20) == c) << i;
+        for (int i = 0; i < 8; ++i) m |= (~nonzero_bits((load_le64(b.p + 8 * i) | bytes_of(0x20)) ^ bytes_of(c)) & 0xFF) << (8 * i);
         return m;
     }
     static HYPERJSON_INLINE Cls classify(const Block& b) noexcept {
         Cls r;
-        for (int i = 0; i < 64; ++i) r.c[i] = CLS_LO[b.p[i] & 15] & CLS_HI[b.p[i] >> 4];
+        for (int i = 0; i < 8; ++i) {
+            const uint8_t* q = b.p + 8 * i;
+            uint64_t v = 0;
+            for (int j = 0; j < 8; ++j) v |= static_cast<uint64_t>(CLS_256.v[q[j]]) << (8 * j);
+            r.w[i] = v;
+        }
         return r;
     }
     static HYPERJSON_INLINE uint64_t cmask(const Cls& c, uint8_t bits) noexcept {
         uint64_t m = 0;
-        for (int i = 0; i < 64; ++i) m |= static_cast<uint64_t>((c.c[i] & bits) != 0) << i;
+        for (int i = 0; i < 8; ++i) m |= nonzero_bits(c.w[i] & bytes_of(bits)) << (8 * i);
         return m;
     }
     static HYPERJSON_INLINE uint64_t cany(const Cls& c) noexcept {
         uint64_t a = 0;
-        for (int i = 0; i < 8; ++i) a |= load_le64(c.c + 8 * i);
+        for (int i = 0; i < 8; ++i) a |= c.w[i];
         return a;
     }
     static HYPERJSON_INLINE bool is_ascii(const Block& b) noexcept {
