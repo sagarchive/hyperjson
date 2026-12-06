@@ -270,6 +270,42 @@ HYPERJSON_INLINE uint64_t digits8(uint32_t x) noexcept {
     return q | ((w - q * 10) << 8);
 }
 
+// The sixteen digits of a and b (each < 10^8) as two words, as digits8(a), digits8(b). With
+// SIMD both go through vector multiplies at once, which leaves the scalar multipliers to the
+// shortest-decimal search running next to it.
+HYPERJSON_INLINE void digits16(uint32_t a, uint32_t b, uint64_t& wa, uint64_t& wb) noexcept {
+#if HYPERJSON_ISA_NEON
+    const uint32x2_t v = vset_lane_u32(b, vdup_n_u32(a), 1);
+    const uint32x2_t hi = vmovn_u64(vshrq_n_u64(vmull_n_u32(v, 109951163u), 40));       // / 10^4
+    const uint32x2_t lo = vmls_n_u32(v, hi, 10000u);
+    const uint32x2x2_t z = vzip_u32(hi, lo);
+    const uint16x4_t x = vmovn_u32(vcombine_u32(z.val[0], z.val[1]));                     // 4-digit lanes
+    const uint16x4_t q = vmovn_u32(vshrq_n_u32(vmull_n_u16(x, 5243), 19));               // / 100
+    const uint16x4_t r = vmls_n_u16(x, q, 100);
+    const uint16x4x2_t z2 = vzip_u16(q, r);
+    const uint16x8_t y = vcombine_u16(z2.val[0], z2.val[1]);                             // 2-digit lanes
+    const uint16x8_t t = vshrq_n_u16(vmulq_n_u16(y, 103), 10);                           // / 10
+    const uint16x8_t d = vsliq_n_u16(t, vmlsq_n_u16(y, t, 10), 8);                       // tens, then ones
+    wa = vgetq_lane_u64(vreinterpretq_u64_u16(d), 0);
+    wb = vgetq_lane_u64(vreinterpretq_u64_u16(d), 1);
+#elif HYPERJSON_HAS_X86 && defined(__SSE4_1__)
+    const __m128i v = _mm_set_epi32(0, static_cast<int>(b), 0, static_cast<int>(a));
+    const __m128i hi = _mm_srli_epi64(_mm_mul_epu32(v, _mm_set1_epi32(109951163)), 40);  // / 10^4
+    const __m128i lo = _mm_sub_epi32(v, _mm_mul_epu32(hi, _mm_set1_epi32(10000)));
+    const __m128i x = _mm_or_si128(hi, _mm_slli_epi64(lo, 32));                          // 4-digit lanes
+    const __m128i q = _mm_srli_epi16(_mm_mulhi_epu16(x, _mm_set1_epi16(5243)), 3);        // / 100
+    const __m128i r = _mm_sub_epi16(x, _mm_mullo_epi16(q, _mm_set1_epi16(100)));
+    const __m128i y = _mm_or_si128(q, _mm_slli_epi32(r, 16));                            // 2-digit lanes
+    const __m128i t = _mm_srli_epi16(_mm_mullo_epi16(y, _mm_set1_epi16(103)), 10);        // / 10
+    const __m128i d = _mm_or_si128(t, _mm_slli_epi16(_mm_sub_epi16(y, _mm_mullo_epi16(t, _mm_set1_epi16(10))), 8));
+    wa = static_cast<uint64_t>(_mm_cvtsi128_si64(d));
+    wb = static_cast<uint64_t>(_mm_extract_epi64(d, 1));
+#else
+    wa = digits8(a);
+    wb = digits8(b);
+#endif
+}
+
 HYPERJSON_INLINE void store_le64(char* p, uint64_t v) noexcept {
 #if !HYPERJSON_LITTLE_ENDIAN
     v = __builtin_bswap64(v);
@@ -309,8 +345,8 @@ inline char* write_double(double v, char* out) noexcept {
     // small pieces would stall on store forwarding.
     const uint64_t top = d.digits / 100000000ULL;            // < 10^9
     const uint32_t a = static_cast<uint32_t>(top / 100000000ULL);   // the 17th digit, or 0
-    const uint64_t w1 = digits8(static_cast<uint32_t>(top - a * 100000000ULL));
-    const uint64_t w2 = digits8(static_cast<uint32_t>(d.digits - top * 100000000ULL));
+    uint64_t w1, w2;
+    digits16(static_cast<uint32_t>(top - a * 100000000ULL), static_cast<uint32_t>(d.digits - top * 100000000ULL), w1, w2);
     const int n = static_cast<int>(digit_count(d.digits));  // 1..17, trailing zeros included
     const int tz = w2 ? std::countl_zero(w2) >> 3 : 8 + (std::countl_zero(w1) >> 3);   // 16 if both are 0
     const int m = n - tz;                                    // significant digits

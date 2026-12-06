@@ -969,7 +969,8 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
             // one element: [separator] [key ':'] value, with room for the worst case up front
             const uint64_t kw = obj ? ld(j) : 0;
             const size_t vi = obj ? j + (wide_tag(tag_of(kw)) ? 2 : 1) : j;
-            const uint8_t vt = tag_of(ld(vi));
+            const uint64_t vw = ld(vi);
+            const uint8_t vt = tag_of(vw);
             if constexpr (Checked) {
                 size_t need = 16 + (Pretty ? (depth + 1) * indent : 0);
                 if (obj) need += string_bound(j);
@@ -984,25 +985,48 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
                 *p++ = ':';
                 if (Pretty) *p++ = ' ';
             }
-            if (vt == T_OBJ || vt == T_ARR) {
-                const size_t cend = static_cast<size_t>(t[vi] & kPayloadMask);
-                if (cend == vi + 1) {  // empty: no frame
-                    p[0] = vt == T_OBJ ? '{' : '[';
-                    p[1] = vt == T_OBJ ? '}' : ']';
-                    p += 2;
-                    j = cend + 1;
+            // One dispatch on the value's tag, with the word already loaded (the common kinds
+            // are written right here instead of through put_scalar's second switch).
+            switch (vt) {
+                case T_INT: p = write_i64(static_cast<int64_t>(vw << 8) >> 8, p); j = vi + 1; continue;
+                case T_NULL: std::memcpy(p, "null", 4); p += 4; j = vi + 1; continue;
+                case T_TRUE: std::memcpy(p, "true", 4); p += 4; j = vi + 1; continue;
+                case T_FALSE: std::memcpy(p, "false", 5); p += 5; j = vi + 1; continue;
+                case T_STR:
+                    if (HYPERJSON_LIKELY(plain)) {
+                        *p++ = '"';
+                        p = copy_bytes(p, base + (vw & kOffMask), static_cast<size_t>((vw >> 36) & 0xFFFFF));
+                        *p++ = '"';
+                        j = vi + 1;
+                        continue;
+                    }
+                    j = put_string(vi);
+                    continue;
+                case T_STRD: case T_STRL: case T_STRDL: case T_STRE: case T_STRP:
+                    j = put_string(vi);
+                    continue;
+                case T_OBJ: case T_ARR: {
+                    const size_t cend = static_cast<size_t>(vw & kPayloadMask);
+                    if (cend == vi + 1) {  // empty: no frame
+                        p[0] = vt == T_OBJ ? '{' : '[';
+                        p[1] = vt == T_OBJ ? '}' : ']';
+                        p += 2;
+                        j = cend + 1;
+                        continue;
+                    }
+                    stack.push_back(end);
+                    *p++ = vt == T_OBJ ? '{' : '[';
+                    end = cend;
+                    j = vi + 1;
+                    obj = vt == T_OBJ;
+                    first = true;
+                    ++depth;
                     continue;
                 }
-                stack.push_back(end);
-                *p++ = vt == T_OBJ ? '{' : '[';
-                end = cend;
-                j = vi + 1;
-                obj = vt == T_OBJ;
-                first = true;
-                ++depth;
-                continue;
+                default:
+                    j = put_scalar(vi);
+                    continue;
             }
-            j = (vt >= T_STR && vt <= T_STRP) ? put_string(vi) : put_scalar(vi);
         }
     }
     if (opt.newline_at_end) { if (!ensure(2)) return Error::OutOfMemory; *p++ = '\n'; }
