@@ -861,6 +861,7 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
     const char* const base = d.base_;
     const size_t indent = opt.indent;
     const bool plain = !opt.escape_slash && !opt.escape_unicode;  // input text needs no escaping check
+    const bool shortest = !(opt.original_numbers && base != nullptr);  // doubles printed, not copied
     const size_t mult = opt.escape_unicode ? 12 : 6;
     Error status = Error::Ok;
 
@@ -1005,6 +1006,17 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
                 case T_STRD: case T_STRL: case T_STRDL: case T_STRE: case T_STRP:
                     j = put_string(vi);
                     continue;
+                case T_DOUBLE: {
+                    double v;
+                    std::memcpy(&v, &t[vi + 1], 8);
+                    if (HYPERJSON_LIKELY(shortest && std::isfinite(v))) {
+                        p = write_double(v, p);
+                        j = vi + 2;
+                        continue;
+                    }
+                    j = put_scalar(vi);
+                    continue;
+                }
                 case T_OBJ: case T_ARR: {
                     const size_t cend = static_cast<size_t>(vw & kPayloadMask);
                     if (cend == vi + 1) {  // empty: no frame
