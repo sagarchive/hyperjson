@@ -442,6 +442,20 @@ HYPERJSON_INLINE size_t clean_prefix(const uint8_t* p, size_t n) noexcept {
         if (Uni) bits |= static_cast<unsigned>(_mm_movemask_epi8(v));
         if (bits) return i + ctz64(bits);
     }
+#else
+    // Portable build: eight bytes per step in a 64-bit word. Every test is exact per byte (no
+    // carry crosses a byte), so the lowest flagged byte is the first one that needs escaping;
+    // load_le64 puts byte 0 lowest on any byte order.
+    constexpr uint64_t K01 = 0x0101010101010101ULL, K7F = 0x7F7F7F7F7F7F7F7FULL, K80 = 0x8080808080808080ULL;
+    auto zero_bytes = [](uint64_t y) HYPERJSON_LAMBDA_INLINE { return ~(((y & K7F) + K7F) | y) & K80; };
+    for (; i + 8 <= n; i += 8) {
+        const uint64_t x = load_le64(p + i);
+        // below 0x20: (b & 0x7F) + 0x60 reaches 0x80 exactly when b & 0x7F >= 0x20; bytes >= 0x80 are not
+        uint64_t m = (~(((x & K7F) + 0x6060606060606060ULL) | x) & K80) | zero_bytes(x ^ (K01 * '"')) | zero_bytes(x ^ (K01 * '\\'));
+        if (Slash) m |= zero_bytes(x ^ (K01 * '/'));
+        if (Uni) m |= x & K80;
+        if (m) return i + (ctz64(m) >> 3);
+    }
 #endif
     for (; i < n; ++i) {
         const uint8_t c = p[i];

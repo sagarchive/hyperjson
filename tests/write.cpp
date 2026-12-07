@@ -242,6 +242,35 @@ int main() {
         }
     });
 
+    RUN_TEST("6. clean_prefix finds the first byte to escape: every byte value at every position", {
+        auto check = [](const uint8_t* b, size_t n) {
+            auto want = [&](bool slash, bool uni) {
+                for (size_t j = 0; j < n; ++j) {
+                    const uint8_t c = b[j];
+                    if (c < 0x20 || c == '"' || c == '\\' || (slash && c == '/') || (uni && c >= 0x80)) return j;
+                }
+                return n;
+            };
+            assert((hyperjson::detail::clean_prefix<false, false>(b, n)) == want(false, false));
+            assert((hyperjson::detail::clean_prefix<true, false>(b, n)) == want(true, false));
+            assert((hyperjson::detail::clean_prefix<false, true>(b, n)) == want(false, true));
+            assert((hyperjson::detail::clean_prefix<true, true>(b, n)) == want(true, true));
+        };
+        uint8_t buf[64];
+        for (int v = 0; v < 256; ++v) {
+            for (size_t pos = 0; pos < 24; ++pos) {
+                std::memset(buf, 'a', sizeof buf);
+                buf[pos] = static_cast<uint8_t>(v);
+                for (size_t n = 0; n <= 24; ++n) check(buf, n);
+            }
+        }
+        uint64_t s = 12345;
+        for (int r = 0; r < 200000; ++r) {   // mixed bytes: several candidates in one word
+            for (auto& c : buf) { s ^= s << 13; s ^= s >> 7; s ^= s << 17; c = static_cast<uint8_t>((s & 3) ? 0x20 + (s >> 8) % 0x5F : s >> 16); }
+            check(buf, (s >> 40) % 41);
+        }
+    });
+
     std::cout << "\nALL " << g_passed << " TESTS PASSED!\n";
     return 0;
 }
