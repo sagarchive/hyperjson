@@ -1,4 +1,4 @@
-// Pure analysis shared by the demos (and tested with node: see docs/test_app.js).
+// Pure analysis shared by the demos (tested with node: tests/site.js).
 function analyze(text) {
   const n = text.length;
   const r = { text, backslash: Array(n).fill(0), quote: Array(n).fill(0), escapedQuote: Array(n).fill(0),
@@ -163,13 +163,13 @@ if (typeof document !== 'undefined') (function () {
     ['Write a tree', 'update-center.json', 9.82, 1.66, 7.57, 'lead'],
     ['Write a tree', 'github_events.json', 12.06, 1.94, 10.30, 'lead'],
     ['Write a tree', 'tiny_objects.json', 3.24, 0.88, 2.92, 'lead'],
+    ['Write a tree', 'mesh.json, doubles', 2.38, 0.51, 2.16, 'lead'],
     ['Pretty-print', 'twitter.json', 11.31, null, 6.28, 'lead'],
     ['Pretty-print', 'citm_catalog.json', 15.39, null, 10.50, 'lead'],
     ['Pretty-print', 'tiny_objects.json', 2.63, null, 2.37, 'lead'],
     ['Build a tree', 'records.json, dense', 2.42, 2.20, 2.89, 'lose'],
     ['Build a tree', 'tiny_objects.json, dense', 1.78, 1.37, 2.47, 'lose'],
     ['Write a tree', 'records.json', 3.85, 0.99, 4.36, 'lose'],
-    ['Write a tree', 'mesh.json, doubles', 2.05, 0.51, 2.21, 'lose'],
     ['Pretty-print', 'records.json', 3.38, null, 3.58, 'lose'],
     ['Read into structs', '10 MB of records', 2.17, null, 2.29, 'lose'],
     ['Scalar build', 'no SIMD, build a tree, twitter.json', 2.84, null, 4.89, 'lose'],

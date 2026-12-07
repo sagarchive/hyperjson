@@ -1,6 +1,6 @@
 """Machine-checked proofs (z3, bit-vector theory) of the bit tricks in hyperjson.hpp.
 
-    python3 -I proofs/prove.py          needs the z3 Python bindings
+    python3 -I tests/prove.py          needs the z3 Python bindings
 
 Each claim is an equivalence over ALL 64-bit inputs: the C++ expression, transcribed into
 z3, equals a plain sequential specification. z3 proves it by showing that a counterexample

@@ -1,6 +1,6 @@
-// node docs/test_app.js : checks the mask logic the demos show.
+// node tests/site.js : checks the mask logic the documentation site's demos show.
 const assert = require('assert');
-const { analyze } = require('./app.js');
+const { analyze } = require('../docs/app.js');
 const bits = a => a.join('');
 let a = analyze('{"a":"hi","n":12}');
 assert.strictEqual(bits(a.quote),      '01010100101010000');

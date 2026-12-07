@@ -1,6 +1,6 @@
 """Statistics for bench_paired's raw samples: medians, paired ratios, bootstrap confidence intervals.
 
-    python3 -I tools/paired_stats.py bench/results/paired.csv bench/results/paired_report
+    python3 -I tools/paired_stats.py build/paired.csv build/paired
 
 Input CSV rows: build,launch,workload,lib,sample,ns_per_op,bytes. A pair is the hyperjson and
 yyjson timings with the same (build, launch, workload, sample); they ran back to back.

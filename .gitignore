@@ -14,7 +14,6 @@
 !/fuzz/
 !/include/
 !/packaging/
-!/proofs/
 !/src/
 !/tests/
 !/tools/
@@ -25,5 +24,3 @@ __pycache__/
 *.o
 *.dSYM/
 /fuzz/corpus/
-/bench/results/layout-bin/
-/proofs/exhaustive

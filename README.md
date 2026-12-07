@@ -10,8 +10,7 @@ and reads NDJSON on all cores. Kernels for ARM64 NEON, x86-64 AVX-512, AVX2 and 
 portable fallback.
 
 [Documentation site](https://sagarchive.github.io/hyperjson/) ·
-[Performance report](docs/performance/PERFORMANCE_REPORT.md) ·
-[Benchmark methodology](docs/performance/BENCHMARK_METHODOLOGY.md)
+[Benchmarks](docs/benchmarks.md)
 
 ## Contents
 
@@ -152,9 +151,8 @@ Python interfaces are documented in `include/hyperjson/hyperjson_c.h` and
 Measured on an Apple M5 (NEON) with Apple Clang, `-O3 -march=native`, against simdjson 3.10.1 and
 yyjson 0.10.0 built the same way. Throughput is GB/s of input; higher is better. The comparisons
 with yyjson for tree building, serialization and struct mapping come from paired, interleaved
-measurements with confidence intervals (`make bench-paired`). The method and its limits are in
-[BENCHMARK_METHODOLOGY.md](docs/performance/BENCHMARK_METHODOLOGY.md); every workload, each loss
-included, is in [PERFORMANCE_REPORT.md](docs/performance/PERFORMANCE_REPORT.md).
+measurements with confidence intervals (`make bench-paired`). The method, every workload with
+its ratio, and the limits of the comparison are in [docs/benchmarks.md](docs/benchmarks.md).
 
 **Ahead**
 
@@ -175,6 +173,7 @@ included, is in [PERFORMANCE_REPORT.md](docs/performance/PERFORMANCE_REPORT.md).
 | Serialize a tree, update-center.json | 1.66 | 7.57 | **9.82** | 1.30× |
 | Serialize a tree, twitter.json | 2.15 | 9.65 | **11.95** | 1.24× |
 | Serialize a tree, tiny_objects.json | 0.88 | 2.92 | **3.24** | 1.11× |
+| Serialize a tree, mesh.json | 0.51 | 2.16 | **2.38** | 1.10× |
 
 Pretty-printing (4-space indent, against yyjson's pretty writer) is ahead on gsoc-2018.json (2.11×),
 twitter.json (1.80×), update-center.json (1.67×), citm_catalog.json (1.47×), github_events.json
@@ -188,23 +187,18 @@ citm_catalog.json and mesh.json; serializing citm_catalog.json (1.02×) and cana
 | Workload | hyperjson / yyjson |
 | --- | ---: |
 | Build a tree, tiny_objects.json (`{"a":0}` repeated) | 0.74× |
-| Serialize, records.json | 0.88× |
+| Serialize, records.json | 0.89× |
 | Build a tree, records.json (short strings and numbers) | 0.86× |
-| Serialize, mesh.json (doubles with 15 to 17 digits) | 0.93× |
 | Struct mapping, 10 MB of records (`from_json` against a yyjson read plus a hand-written copy) | 0.93× |
 | Pretty-print, records.json / mesh.json | 0.94× / 0.96× |
 | Portable build (`-DHYPERJSON_FORCE_SCALAR`), building a tree (ahead on gsoc-2018.json, 1.10×, and strings_escape_heavy.json, 1.18×) | 0.55× to 0.79× |
-| Portable build, serializing records.json / mesh.json / canada.json | 0.82× to 0.89× |
+| Portable build, serializing records.json / mesh.json / canada.json | 0.87× to 0.96× |
 
 SIMD makes each input byte cheaper than in yyjson and each token (key, number, bracket) somewhat
 dearer. Documents whose strings average more than about 7 to 10 bytes come out ahead; documents
-made of tiny tokens do not. The analysis is in
-[BOTTLENECK_REPORT.md](docs/performance/BOTTLENECK_REPORT.md).
+made of tiny tokens do not.
 
-x86-64 throughput is not reported: GitHub's runners are too noisy for paired measurements. One
-unpaired timing run on its Linux runners (x86-64 and arm64, GCC 13) shows hyperjson further
-behind there than on the M5, most of all when serializing; see section 3.0.1 of the bottleneck
-report.
+x86-64 throughput is not reported: GitHub's runners are too noisy for paired measurements.
 
 ## Correctness
 
@@ -298,11 +292,10 @@ Build outputs go to `build/`. With CMake, `-DHYPERJSON_BUILD_TESTS=ON
 | `include/hyperjson/` | The library headers and the C interface header |
 | `src/` | The C interface implementation |
 | `bindings/python/` | Python binding |
-| `tests/` | Test suites, JSONTestSuite conformance, the C interface test |
+| `tests/` | Test suites, JSONTestSuite conformance, the C interface test, z3 proofs and exhaustive checks |
 | `fuzz/` | Fuzz targets, the standalone driver, the serde_json oracle (Rust) |
-| `proofs/` | z3 proofs and exhaustive checks |
-| `bench/` | Benchmarks, corpus generator, the sonic-rs comparison and raw results |
-| `docs/` | Documentation site and performance reports |
+| `bench/` | Benchmarks, corpus generator and the sonic-rs comparison |
+| `docs/` | Documentation site and benchmark method and results |
 | `tools/` | Benchmark statistics and table generators |
 | `cmake/`, `packaging/` | CMake package files, vcpkg and Conan skeletons |
 

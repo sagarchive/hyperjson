@@ -331,6 +331,18 @@ HYPERJSON_INLINE char* write_i64(int64_t v, char* out) noexcept {
     return write_u64(static_cast<uint64_t>(v), out);
 }
 
+#if FLT_EVAL_METHOD == 0
+// The digits of v when it has more than 8 decimals: the same test with 12 decimals (the same
+// argument holds for any K while v * 10^K < 2^50; mesh-like coordinates have 11 or 12), then
+// the search. Out of line, so the writer's loop keeps the short common path.
+HYPERJSON_NOINLINE inline Decimal decimal_beyond_8(double v) noexcept {
+    const double y = v * 1e12;
+    const double r = std::round(y);
+    if (y < 1125899906842624.0 && r != 0 && r / 1e12 == v) return {static_cast<uint64_t>(r), -12};
+    return shortest_decimal_raw(v);
+}
+#endif
+
 // A finite double as JSON text: plain decimal for 1e-6 <= |v| < 1e21 (always with a '.' so
 // the type survives a round trip: 100.0), otherwise d[.ddd]e[-]XX. Needs 64 bytes of room at out
 // (it writes digits and zero padding in fixed-size blocks).
@@ -341,17 +353,14 @@ HYPERJSON_INLINE char* write_double(double v, char* out) noexcept {
     if (v == 0) { std::memcpy(out, "0.0", 3); return out + 3; }
     Decimal d;
 #if FLT_EVAL_METHOD == 0
-    // At most K decimals (K = 12 below 1000, else 8: prices, scores, coordinates): while
-    // v * 10^K < 2^50, at most one number with K decimals rounds to v, so if r = round(v * 10^K)
-    // gives r / 10^K == v (one correctly rounded division, r and 10^K exact) its digits, trailing
-    // zeros aside, are the shortest ones Dragonbox would find. A short multiply-and-divide
-    // instead of the search.
-    const bool small = v < 1000.0;
-    const double scale = small ? 1e12 : 1e8;
-    const double y = v * scale;
+    // At most 8 decimals (prices, scores, rounded coordinates): while v * 10^8 < 2^50, at most
+    // one number with 8 decimals rounds to v, so if r = round(v * 10^8) gives r / 10^8 == v (one
+    // correctly rounded division, r and 10^8 exact) its digits, trailing zeros aside, are the
+    // shortest ones Dragonbox would find. A short multiply-and-divide instead of the search.
+    const double y = v * 1e8;
     const double r = std::round(y);
-    if (y < 1125899906842624.0 && r != 0 && r / scale == v) d = {static_cast<uint64_t>(r), small ? -12 : -8};
-    else d = shortest_decimal_raw(v);
+    if (y < 1125899906842624.0 && r != 0 && r / 1e8 == v) d = {static_cast<uint64_t>(r), -8};
+    else d = decimal_beyond_8(v);
 #else
     d = shortest_decimal_raw(v);
 #endif

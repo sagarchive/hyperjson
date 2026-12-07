@@ -108,9 +108,9 @@ conformance: tests/conformance.cpp $(HEADERS) | $(B)
 
 # ---------------------------------------------------------------- proofs
 prove:
-	python3 -I proofs/prove.py
+	python3 -I tests/prove.py
 
-exhaustive: proofs/exhaustive.cpp $(HEADERS) | $(B)
+exhaustive: tests/exhaustive.cpp $(HEADERS) | $(B)
 	$(CXX) $(CXXFLAGS_NATIVE) $(INC) $< -o $(B)/exhaustive
 	./$(B)/exhaustive
 
@@ -170,16 +170,16 @@ $(B)/bench_edit: bench/edit.cpp $(HEADERS) $(B)/yyjson.o
 
 # Paired hyperjson / yyjson samples (alternating order, raw rows in CSV) for both the SIMD and
 # the scalar build, then medians, bootstrap 95% CIs and verdicts (tools/paired_stats.py).
-# Method and limitations: docs/performance/BENCHMARK_METHODOLOGY.md.
+# Method and limitations: docs/benchmarks.md.
 $(B)/bench_paired: bench/paired.cpp $(HEADERS) $(B)/yyjson.o
 	$(CXX) $(CXXFLAGS_NATIVE) $(INC) $(TP) $< $(B)/yyjson.o -o $@
 $(B)/bench_paired_scalar: bench/paired.cpp $(HEADERS) $(B)/yyjson.o
 	$(CXX) $(CXXFLAGS_PORTABLE) $(INC) $(TP) $< $(B)/yyjson.o -o $@
 LAUNCHES ?= 20
 SAMPLES ?= 31
-PAIRED_OUT ?= bench/results/paired
+PAIRED_OUT ?= $(B)/paired
 bench-paired: $(B)/bench_paired $(B)/bench_paired_scalar
-	mkdir -p bench/results
+	mkdir -p $(B)
 	CXX="$(CXX)" CC="$(CC)" python3 -I tools/bench_meta.py $(PAIRED_OUT).meta.json launches=$(LAUNCHES) samples=$(SAMPLES) \
 	  "simd_flags=$(CXXFLAGS_NATIVE)" "scalar_flags=$(CXXFLAGS_PORTABLE)" "yyjson_flags=-O3 -march=native"
 	echo "build,launch,workload,lib,sample,ns_per_op,bytes" > $(PAIRED_OUT).csv
