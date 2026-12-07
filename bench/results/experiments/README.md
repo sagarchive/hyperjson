@@ -1,0 +1,10 @@
+# Experiments
+
+Runs that support or reject a single change. Read each with its note: several ran under
+conditions that make them unfit for comparison with the main baselines.
+
+| Files | Change | How it ran | Use it for |
+| --- | --- | --- | --- |
+| `run-local.*` | tape builder on a local copy with the automaton inlined (rejected) | 3 launches, unloaded M5 | the regression on string-heavy files |
+| `clinger-ab.*` | short decimals by Clinger's fast path (`f6b211d`, kept) | old (`f4d76c4`) and new binaries, launches interleaved old/new, SIMD and scalar, 8 launches; load average about 9 from unrelated processes | **the before/after comparison**: both sides ran under the same load |
+| `clinger-f6b211d.*` | same change | `make bench-paired`, 10 launches, under the same heavy load | nothing on its own: every ratio, including files without numbers, is 8-13% below the unloaded baseline `head-af2238b`, so it measures the load, not the change |

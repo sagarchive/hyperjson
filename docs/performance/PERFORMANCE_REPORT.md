@@ -193,6 +193,51 @@ and the intervention map (§5).
 * Result (best of 40, same machine): tiny_objects tree 1.82 → 1.60 GB/s, records 2.24 → 2.14,
   twitter 5.36 → 4.4, citm 5.60 → 4.94. Reverted.
 
+### 4.5 Short decimals by Clinger's fast path (`f6b211d`, kept)
+
+**Bottleneck (measured).** Per-element timing on the M5 (arrays of 100,000 elements, minimum of
+200 runs, tree build): a short decimal such as `123.45` costs hyperjson 12.9 ns against
+yyjson's 6.9 ns, the largest per-element gap of any JSON value; SAX alone already costs
+13.7 ns, so the cost is in number parsing, not in the tape. Integers of 3-6 digits, strings
+and small objects were at or below yyjson. Every decimal went through Eisel-Lemire (a 128-bit
+multiply and normalization), even when the number is exact in a double.
+
+**Implementation.** A token with 1-7 integer digits, 1-7 fraction digits and no exponent has at
+most 14 significant digits, so its digits form one integer m < 2^53. m and 10^f (f <= 7) are
+exact doubles, and IEEE 754 rounds the single division m / 10^f correctly (Clinger, 1990): the
+same correctly rounded value as Eisel-Lemire, for one division. On NEON the test sits inside the
+fixed-window path after the fraction length is known, so long numbers pay one compare; numbers
+with 4-7 integer digits get their own test before the general path. A first version tested
+every number up front and cost canada about 4% (about ten extra instructions per 17-digit
+number); it was restructured before commit. Builds whose doubles use extended-precision
+intermediates (`FLT_EVAL_METHOD != 0`) keep the old paths.
+
+**Correctness.** Test 18 compares 1,000,000 random short decimals and their 8-digit neighbours
+with `strtod`, bit for bit, through `parse_double_fast` and `parse_number`; a deliberately wrong
+fast path fails the suite. All suites pass on NEON, scalar, SSE4.2 (Rosetta) and ASan+UBSan;
+the three standalone fuzzers ran 29,741 seeds + 100,000 mutations each with no mismatch.
+
+**Measurement.** The machine carried an unrelated load (load average about 9) during these
+runs, so the before/after comparison interleaves launches of the old and new binaries
+(`bench/results/experiments/clinger-ab.*`, 8 launches × 31 pairs each):
+
+| Workload | Before (vs yyjson) | After | Change |
+| --- | ---: | ---: | ---: |
+| parse records, SIMD | 0.748× | 0.804× | **+7.6%** |
+| parse records, scalar | 0.463× | 0.471× | +1.8% |
+| parse canada, SIMD | 0.964× | 0.950× | −1.4% (within noise) |
+| parse marine_ik, SIMD (not in the paired suite; minimum of 6 interleaved launches) | 0.94× | 1.10× | about +17% |
+| every other workload, both builds | | | within ±5% (the writer rows, whose code did not change, moved by up to ±5%: that is the noise band of this run) |
+
+Instruction counts on Neoverse-N2 (`counters` workflow, deterministic unlike its cycle counts,
+which differed by 30-65% on every file between the two CI runs): records −4.0% per parse
+(about 60 fewer per short double), canada +1.2% (the added compare), other files −0.9% to
++0.8%.
+
+**Regression check.** No workload outside the noise band; canada's −1.4% and +1.2% instructions
+are the cost on long numbers. records remains a loss (0.80×): its other gap is per-token
+overhead (BOTTLENECK_REPORT.md §3.0).
+
 ## 5. Final benchmark comparison
 
 Ratio = hyperjson throughput / yyjson throughput, median of 93 per-pair ratios (3 launches ×
