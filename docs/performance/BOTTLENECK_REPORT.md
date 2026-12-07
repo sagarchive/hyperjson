@@ -265,6 +265,50 @@ Findings:
 5. **Per-element structure cost** (tiny_objects, citm): a branch-free comma helped scalars
    arrays but slowed object-heavy files (measured: citm 0.93 → 0.89×), so it was not adopted.
 
+### 3.2.1 Doubles inside objects: what the penalty is not (measured, December 2026)
+
+Per-element write cost on the M5, quiet machine, minimum of 150 runs, 100,000 elements. The
+"cost of a double" is the time of `{"id":i,"name":"user","ok":true,"s":<double>}` minus the
+same object with `"s":"x"`:
+
+| Double | hyperjson in object | yyjson in object | hyperjson in an array | yyjson in an array |
+| --- | ---: | ---: | ---: | ---: |
+| constant 1.5 | 8.8 ns | 4.9 ns | 8.1 ns | 6.9 ns |
+| varying digits, fixed shape (`1xxx.5`) | 9.0 ns | 5.9 ns | 8.1 ns | 7.8 ns |
+| varying shape (`i*0.37`, as in records) | 12.2 ns | 8.0 ns | 9.1 ns | 8.5 ns |
+
+yyjson's double gets cheaper inside an object (its work overlaps the neighbouring writes);
+hyperjson's gets dearer, and the penalty grows with the object (+1.0 to +1.8 ns next to one
+other member, +4.7 ns next to three). Hypotheses tested and rejected, each with the whole
+measurement above:
+
+* **Branch misprediction** — rejected: the penalty is the same for a constant double, whose
+  branches are perfectly predictable.
+* **The length waiting on the digit text** (trailing zeros counted on the converted digits) —
+  rejected: counting them on the integer with 16 independent divisibility tests
+  (Granlund-Montgomery, output byte-identical on 23 million values) made doubles slower both in
+  arrays (+2.5 ns) and in objects (+0.7 to +1.9 ns). A variant that stripped zeros up front was
+  far slower (the raw significand is padded to 16-17 digits, so nearly every value ends in 0).
+* **The call to `write_double`** (it is not inlined, on clang either) — rejected: forcing it
+  inline changed the costs by 0.1-0.2 ns.
+
+Still unresolved: which part of hyperjson's double writing does not overlap with the
+surrounding writes. The M5's counters (kperf, `sudo build/bench_counters`) are the next
+instrument.
+
+### 3.2.2 Other rejected changes (measured, December 2026)
+
+* **Writing a container's first tape word once, at close** (no placeholder store at open, no
+  read-modify-write at close): −2.4% to +0.7% on whole-file parses (records −2.4%); store
+  forwarding already hides the read-back. Reverted.
+* **A 1-2 digit integer fast path in `parse_number`**: within run-to-run noise (yyjson's own
+  per-element times moved by up to 40% between runs of the same arrays), 6-digit integers about
+  6% slower. Not committed.
+* **Ablation ceilings for the tape builder** (not changes): removing the string checks saves at
+  most 2.2% (obj4-style records), removing child counting at most 4.0% (tiny_objects). On
+  tiny_objects SAX alone (4.89 ns per object) equals yyjson's whole tree (4.94 ns); the builder
+  adds 1.75 ns per object, spread over its four events.
+
 ### 3.3 Struct mapping (0.90×)
 
 Measured on the 10 MB user records (ns per record): yyjson read + hand copy ~76; hyperjson
