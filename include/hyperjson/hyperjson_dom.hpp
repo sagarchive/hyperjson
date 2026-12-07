@@ -949,11 +949,16 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
             }
         }
     };
+    // A newline and the indent, in 16-byte stores of spaces rather than a memset call of a few
+    // bytes per line. The last store may pass the indent by up to 15 bytes: every caller has made
+    // room for the indent with ensure(), which keeps 64 bytes of slack beyond it.
     auto put_newline = [&](size_t dep) HYPERJSON_LAMBDA_INLINE {
         if (!Pretty) return;
+        static constexpr char kSpaces[16] = {' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '};
         *p++ = '\n';
-        std::memset(p, ' ', dep * indent);
+        char* q = p;
         p += dep * indent;
+        do { std::memcpy(q, kSpaces, 16); q += 16; } while (q < p);
     };
 
     const uint8_t rt = tag_of(ld(root));
