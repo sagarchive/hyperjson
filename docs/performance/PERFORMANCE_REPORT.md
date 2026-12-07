@@ -238,6 +238,34 @@ which differed by 30-65% on every file between the two CI runs): records −4.0%
 are the cost on long numbers. records remains a loss (0.80×): its other gap is per-token
 overhead (BOTTLENECK_REPORT.md §3.0).
 
+### 4.6 Writer container frames in a local array (`a6fbede`, kept)
+
+**Bottleneck (measured).** Per-element write cost on the M5 (quiet machine, minimum of 120
+runs): `[1,2]` 5.29 ns against yyjson's 3.20 ns, the largest per-element write gap. Every
+non-empty container pushed and popped a `std::vector` (allocated on every write) and, when
+closed, reloaded its parent's end word from the tape to learn whether the parent is an
+object: a load that the next element's handling waits on.
+
+**Implementation.** Frames for the first 64 levels live in a local array (deeper levels spill to
+the heap) and store `end << 1 | is_object`, so closing a container reads no tape word.
+
+**Correctness.** New dom test 11 writes documents 1-300 levels deep whose levels alternate
+objects and arrays with a sibling after each child (compact output must equal the input;
+pretty output must read back to it); a mutation that loses the object bit past level 64 fails
+the suite. All tiers pass (native, scalar, SSE4.2, ASan+UBSan, conformance, C, Python,
+exhaustive); standalone fuzzers 29,741 seeds + 100,000 mutations each, no mismatch.
+
+**Measurement** (`bench/results/experiments/writer-frames-ab.*`, old and new interleaved, 10
+launches, load average about 2):
+
+| Workload | Before (vs yyjson) | After | Change |
+| --- | ---: | ---: | ---: |
+| write tiny_objects, SIMD | 0.963× | 1.116× | +15.9% (now a win) |
+| write citm_catalog, SIMD | 0.926× | 1.035× | +11.8% (now ahead, below 1.05×) |
+| write tiny_objects, scalar | 0.893× | 1.065× | +19.2% |
+| write citm_catalog, scalar | 0.925× | 1.045× | +13.0% |
+| every other workload, both builds | | | within ±2.5% |
+
 ## 5. Final benchmark comparison
 
 Ratio = hyperjson throughput / yyjson throughput, median of 93 per-pair ratios (3 launches ×
