@@ -5,7 +5,25 @@ evidence and the ranked bottlenecks) and [BENCHMARK_METHODOLOGY.md](BENCHMARK_ME
 (how the numbers are taken and what they do not cover). Paired numbers are measured on Apple
 M5 / macOS 27.2.1 / Apple clang 21 against yyjson 0.10.0, both built `-O3 -march=native`.
 
-## 0. Current status: `af2238b`, 20 launches (supersedes the ratios in §1 and §5)
+## 0. Current status: `aed534f`, 20 launches
+
+`make bench-paired` at `aed534f` (after §4.5, §4.6 and the portable escape scan), quiet M5,
+20 launches × 31 pairs (`bench/results/head-aed534f.*`); three-library absolute numbers in
+`bench/results/bench_dom-aed534f.txt`. The objective (≥ 1.05× everywhere) is still not met.
+
+| Build | Meets 1.05× | Ahead, below 1.05× | Within layout noise | Behind |
+| --- | ---: | ---: | ---: | ---: |
+| SIMD (NEON) | 10 | 1 (write citm 1.034×) | 4 (parse twitter 1.000×, citm 0.996×, canada 0.981×, mesh 0.980×) | 6 |
+| Scalar | 7 | 1 (write citm 1.042×) | 0 | 13 |
+
+SIMD losses: parse tiny_objects 0.737×, write records 0.775×, parse records 0.861×, write mesh
+0.917×, struct mapping 0.934×, write canada 0.953×. Since `af2238b`: parse records 0.756 →
+0.861× (§4.5), write tiny_objects 0.945 → 1.116× and write citm 0.927 → 1.034× (§4.6), scalar
+write gsoc-2018 0.615 → 1.433× (portable escape scan, `aed534f`). Not covered by the paired
+suite and behind in `bench_dom`: pretty-printing tiny_objects (0.50×), records (0.62×), mesh and
+citm_catalog (0.75×).
+
+## 0.1 Status at `af2238b`, 20 launches (superseded by §0)
 
 `make bench-paired` at `af2238b` (code identical to `b0b6155`; later commits changed only
 benchmarks and documents): 20 launches × 31 pairs per workload and build, launch-aware CIs,

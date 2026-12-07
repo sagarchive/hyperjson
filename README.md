@@ -89,15 +89,17 @@ All numbers: Apple M5 (NEON), Apple clang, `-O3 -march=native`, best of 15 sampl
 | NDJSON, same, 10 cores | 4.86 GB/s ² | 2.35 GB/s | n/a | **23.09 GB/s** | 4.7× |
 | Read, 4 pointer edits, write (twitter.json), trusted input | n/a | 2.20 GB/s | n/a | **5.23 GB/s** | 2.4× |
 | Peak memory beyond the input, twitter.json (SAX / tree) | 1.64 MB (DOM), 0.94 (On-Demand) | 1.11 MB | n/a | **0.68 / 0.91 MB** | 1.2× |
-| Build a tree, gsoc-2018.json (long strings with escapes) | 5.54 GB/s | 5.42 GB/s | n/a | **7.91 GB/s** (8.82 in place) | 1.43× |
-| Build a tree, github_events.json | 4.97 | 5.30 | n/a | **6.17** (6.73 in place) | 1.16× |
-| Build a tree, update-center.json | 4.14 | 4.58 | n/a | **4.87** (5.19 in place) | 1.06× |
-| Build a tree, strings_escape_heavy.json | 0.60 | 0.32 | n/a | **1.11** | 1.85× |
-| Serialize, strings_escape_heavy.json | 0.44 | 0.37 | n/a | **0.54** | 1.46× |
-| Serialize a tree, gsoc-2018.json | 1.09 | 6.97 | n/a | **14.29** | 2.05× |
-| Serialize a tree, update-center.json | 1.66 | 7.47 | n/a | **10.77** | 1.44× |
-| Serialize a tree, twitter.json | 2.17 | 9.61 | n/a | **11.56** | 1.20× |
-| Serialize a tree, github_events.json | 1.88 | 10.51 | n/a | **12.25** | 1.17× |
+| Build a tree, gsoc-2018.json (long strings with escapes) | 5.55 GB/s | 5.19 GB/s | n/a | **7.69 GB/s** (8.40 in place) | 1.39× |
+| Build a tree, github_events.json | 4.98 | 5.29 | n/a | **6.06** (6.59 in place) | 1.15× |
+| Build a tree, update-center.json | 4.13 | 4.46 | n/a | **4.68** (4.98 in place) | 1.05× |
+| Build a tree, strings_escape_heavy.json | 0.59 | 0.32 | n/a | **1.10** | 1.86× |
+| Serialize, strings_escape_heavy.json | 0.49 | 0.38 | n/a | **0.55** | 1.45× |
+| Serialize a tree, gsoc-2018.json | 1.06 | 6.90 | n/a | **13.99** | 2.03× |
+| Serialize a tree, update-center.json | 1.66 | 7.57 | n/a | **9.82** | 1.30× |
+| Serialize a tree, twitter.json | 2.15 | 9.65 | n/a | **11.95** | 1.24× |
+| Serialize a tree, github_events.json | 1.94 | 10.30 | n/a | **12.06** | 1.17× |
+| Serialize a tree, tiny_objects.json | 0.88 | 2.92 | n/a | **3.24** | 1.11× |
+| Pretty-print, gsoc-2018.json | n/a | 6.51 | n/a | **11.49** | 1.76× |
 | Serialize, numbers copied as written ⁴, mesh.json | n/a | 3.19 | n/a | **3.96** | 1.24× |
 | Same, marine_ik.json | n/a | 3.36 | n/a | **4.19** | 1.25× |
 
@@ -105,10 +107,11 @@ All numbers: Apple M5 (NEON), Apple clang, `-O3 -march=native`, best of 15 sampl
 
 | Workload | yyjson | simdjson | hyperjson |
 | --- | --- | --- | --- |
-| Build a tree, twitter.json | 5.25 GB/s | 4.67 | 5.25 (copy) / 5.63 (in place) |
-| Build a tree, canada.json | 2.24 | 1.76 | 2.28 / 2.37 |
-| Build a tree, citm_catalog.json | 5.59 | 5.39 | 5.57 / 6.00 |
-| Build a tree, mesh.json | 1.96 | 1.67 | 1.93 / 1.98 |
+| Build a tree, twitter.json | 5.21 GB/s | 4.67 | 5.16 (copy) / 5.44 (in place) |
+| Build a tree, canada.json | 2.25 | 1.76 | 2.19 / 2.26 |
+| Build a tree, citm_catalog.json | 5.39 | 5.24 | 5.53 / 5.86 |
+| Build a tree, mesh.json | 1.98 | 1.78 | 1.94 / 1.99 |
+| Serialize a tree, citm_catalog.json | 17.74 | 4.48 | 17.78 (paired: 1.03×) |
 | Read, 4 edits, write, twitter.json, input validated | 2.20 | n/a | 2.06 |
 | Walk, doubles with 17 digits and an exponent | about 1.0× | | about 1.0× |
 | Serialize, numbers copied as written ⁴, canada.json | 4.67 to 5.28 | n/a | 3.95 to 4.99 |
@@ -116,20 +119,22 @@ All numbers: Apple M5 (NEON), Apple clang, `-O3 -march=native`, best of 15 sampl
 
 **Behind**
 
-| Workload | yyjson | hyperjson | |
+The ratios in this table are paired medians from `make bench-paired` (20 launches, launch-aware 95% intervals all below 1.0); the GB/s are from the same `bench_dom` run as the tables above.
+
+| Workload | yyjson | hyperjson | Ratio |
 | --- | --- | --- | --- |
-| Build a tree, records.json (short strings and numbers) | 3.00 GB/s | 2.22 / 2.29 | 0.74× |
-| Build a tree, tiny_objects.json (`{"a":0}` repeated) | 2.41 | 1.81 / 1.85 | 0.75× |
-| Serialize a tree, citm_catalog.json | 18.40 GB/s | 16.78 | 0.91× |
-| Serialize, canada.json (shortest doubles) | 1.68 | 1.39 | 0.83× |
-| Serialize, mesh.json (shortest doubles) | 2.27 | 1.75 | 0.77× |
-| Serialize, records.json | 4.33 | 3.28 | 0.76× |
-| Serialize, tiny_objects.json | 3.11 | 2.63 | 0.85× |
-| Struct mapping, 10 MB of user records ³ | 2.68 GB/s (read + hand-written copy) | 2.38 GB/s | 0.89× |
-| Scalar fallback (no SIMD, `-DHYPERJSON_FORCE_SCALAR`), building a tree | 1.9 to 5.5 GB/s | 1.1 to 2.4 GB/s | 0.37× to 0.58× |
+| Build a tree, tiny_objects.json (`{"a":0}` repeated) | 2.47 GB/s | 1.78 / 1.73 | 0.74× |
+| Build a tree, records.json (short strings and numbers) | 2.89 | 2.42 / 2.52 | 0.86× |
+| Serialize, records.json | 4.36 | 3.38 | 0.78× |
+| Serialize, mesh.json (shortest doubles) | 2.23 | 1.99 | 0.92× |
+| Serialize, canada.json (shortest doubles) | 1.67 | 1.59 | 0.95× |
+| Struct mapping, 10 MB of user records ³ | 2.29 GB/s (read + hand-written copy) | 2.17 GB/s | 0.93× |
+| Pretty-print, tiny_objects / records / mesh / citm_catalog | 2.20 / 3.43 / 2.02 / 9.77 | 1.10 / 2.13 / 1.51 / 7.37 | 0.50× to 0.75× (best of 15, not paired) |
+| Scalar build (no SIMD, `-DHYPERJSON_FORCE_SCALAR`), building a tree | 1.9 to 5.0 GB/s | 1.0 to 2.2 GB/s | 0.37× to 0.60× (1.90× on strings_escape_heavy) |
+| Scalar build, serializing records / canada / mesh | 3.83 / 1.53 / 2.12 | 2.96 / 1.29 / 1.73 | 0.76× to 0.84× (the other seven files: 1.04× to 1.59×) |
 | Push parser, any chunk size | n/a | 0.9 to 1.1 GB/s | a capability, not a speed |
 
-Building a tree used to be the weakest part. Escaped strings were decoded eagerly into a growing buffer; they are now left in place and decoded on first read, and the tape is sized once for the worst case so no store checks capacity. That moved gsoc-2018 from 3.6 to 7.9 GB/s and github_events from 4.4 to 6.2. Token-dense documents (many tiny values per byte) are still 25% slower than yyjson. Serializing wins on text-heavy documents and is behind on documents made mostly of numbers. Doubles are printed with Dragonbox now (8.6 to 12.5 ns a double across mesh, marine_ik and canada, down from 10.5 to 16.4 ns with Schubfach), which closed part of that gap. Where the input text may be kept as written, `WriteOptions::original_numbers` copies each number's text instead, which is level with or ahead of yyjson's raw-number mode.
+Why the losses are where they are: hyperjson finds structure with SIMD bit masks, which makes each byte cheaper than in yyjson but each token (key, number, bracket) somewhat dearer. Documents whose strings average more than about 7 to 10 bytes come out ahead; documents made of tiny tokens (records, tiny_objects) do not, and there the tree builder's per-token work is the whole remaining gap. Writing doubles inside objects costs hyperjson more than in arrays while yyjson's cost does not change; three suspected causes were measured and ruled out, and the cause is still open. Recent changes, each measured before and after: short decimals parse by Clinger's fast path (records +7.6%), the writer keeps open containers in a local array (tiny_objects and citm_catalog serialization turned from losses into wins), and the portable build scans strings eight bytes at a time (serializing gsoc-2018 there went from 0.62× to 1.43×). Where the input text may be kept as written, `WriteOptions::original_numbers` copies each number's text instead, which is level with or ahead of yyjson's raw-number mode.
 
 ¹ sonic-rs is run by `bench/rust/` (`make rs-bench`) on the same inputs; those cells come from an earlier run, and it was not run on the 40 MB input or on the later tree, edit, stream and small-message benchmarks.
 ² `iterate_many` is simdjson's own NDJSON reader (it runs stage 1 on one helper thread); the yyjson row is a single-threaded loop. Neither was given a multi-core splitter, since neither ships one.
@@ -138,7 +143,7 @@ Building a tree used to be the weakest part. Escaped strings were decoded eagerl
 
 **Ceiling.** A plain SIMD read of 256 MB runs at 76.5 GB/s on one core and 134 GB/s on ten. The all-core extract reaches half of the second figure.
 
-**What is not measured here.** The AVX2, AVX-512 and SSE4.2 kernels were developed on an ARM machine. GitHub Actions runs every suite on real hardware and all of it passes: Linux x86-64 (GCC 13 and Clang 18, with ASan and UBSan), Linux ARM64, the SSE4.2, AVX2 and AVX-512 tiers with real instructions, Windows with MSVC (x64 SSE, x64 AVX2, ARM64) and clang-cl through CMake and CTest, big-endian s390x under QEMU, the fuzzers and the z3 proofs. No x86 throughput number appears in this file: shared CI runners are too noisy to benchmark on.
+**What is not measured here.** The AVX2, AVX-512 and SSE4.2 kernels were developed on an ARM machine. GitHub Actions runs every suite on real hardware and all of it passes: Linux x86-64 (GCC 13 and Clang 18, with ASan and UBSan), Linux ARM64, the SSE4.2, AVX2 and AVX-512 tiers with real instructions, Windows with MSVC (x64 SSE, x64 AVX2, ARM64) and clang-cl through CMake and CTest, big-endian s390x under QEMU, the fuzzers and the z3 proofs. No x86 throughput number appears in this file: shared CI runners are too noisy to benchmark on. One timing run on GitHub's Linux runners (x86-64 EPYC and arm64 Neoverse-N2, gcc 13, not paired) does show hyperjson further behind there than on the M5, most of all on writes (gsoc-2018 about 0.5× on x86, against 2.05× on the M5); see [BOTTLENECK_REPORT.md](docs/performance/BOTTLENECK_REPORT.md) §3.0.1.
 
 Reproduce: `make fetch-real && make bench-all` (needs a C compiler and `python3`; `make rs-bench` needs cargo).
 
