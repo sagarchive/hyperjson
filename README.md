@@ -176,24 +176,25 @@ included, is in [PERFORMANCE_REPORT.md](docs/performance/PERFORMANCE_REPORT.md).
 | Serialize a tree, twitter.json | 2.15 | 9.65 | **11.95** | 1.24× |
 | Serialize a tree, tiny_objects.json | 0.88 | 2.92 | **3.24** | 1.11× |
 
-Pretty-printing (4-space indent, against yyjson's pretty writer) is ahead on twitter.json (1.54×),
-update-center.json (1.39×), github_events.json (1.26×) and citm_catalog.json (1.18×).
+Pretty-printing (4-space indent, against yyjson's pretty writer) is ahead on gsoc-2018.json (2.11×),
+twitter.json (1.80×), update-center.json (1.67×), citm_catalog.json (1.47×), github_events.json
+(1.43×), canada.json (1.33×) and tiny_objects.json (1.11×).
 
 **Level** (within measurement noise of yyjson): building a tree from twitter.json, canada.json,
-citm_catalog.json and mesh.json; serializing citm_catalog.json (1.03×).
+citm_catalog.json and mesh.json; serializing citm_catalog.json (1.02×) and canada.json (1.00×).
 
 **Behind**
 
 | Workload | hyperjson / yyjson |
 | --- | ---: |
 | Build a tree, tiny_objects.json (`{"a":0}` repeated) | 0.74× |
-| Serialize, records.json | 0.78× |
+| Serialize, records.json | 0.88× |
 | Build a tree, records.json (short strings and numbers) | 0.86× |
-| Serialize, mesh.json / canada.json (doubles) | 0.92× / 0.95× |
+| Serialize, mesh.json (doubles with 15 to 17 digits) | 0.93× |
 | Struct mapping, 10 MB of records (`from_json` against a yyjson read plus a hand-written copy) | 0.93× |
-| Pretty-print, records.json / tiny_objects.json / mesh.json | 0.73× / 0.76× / 0.89× |
-| Portable build (`-DHYPERJSON_FORCE_SCALAR`), building a tree | 0.37× to 0.60× |
-| Portable build, serializing records.json / mesh.json / canada.json | 0.76× to 0.84× |
+| Pretty-print, records.json / mesh.json | 0.94× / 0.96× |
+| Portable build (`-DHYPERJSON_FORCE_SCALAR`), building a tree (ahead on gsoc-2018.json, 1.10×, and strings_escape_heavy.json, 1.18×) | 0.55× to 0.79× |
+| Portable build, serializing records.json / mesh.json / canada.json | 0.82× to 0.89× |
 
 SIMD makes each input byte cheaper than in yyjson and each token (key, number, bracket) somewhat
 dearer. Documents whose strings average more than about 7 to 10 bytes come out ahead; documents

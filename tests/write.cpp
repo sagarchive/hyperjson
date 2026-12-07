@@ -151,6 +151,21 @@ int main() {
             std::snprintf(d, sizeof d, "%llue%d", static_cast<unsigned long long>(rnd() % 1000000), static_cast<int>(rnd() % 640) - 330);
             check(std::strtod(d, nullptr));
         }
+        // the 8- and 12-decimal shortcut: values with few decimals, their neighbours (which must
+        // fall back to the search), and the edges of its range: v * 10^K near 2^50, v near 1000
+        for (int i = 0; i < 2000000; ++i) {
+            const uint64_t m = rnd() % (1ULL << (1 + rnd() % 52));
+            const double v = static_cast<double>(m) / std::pow(10.0, static_cast<int>(rnd() % 16));
+            check(v);
+            check(std::nextafter(v, 0.0));
+            check(std::nextafter(v, 1e300));
+        }
+        for (int i = 0; i < 1000000; ++i) check(std::ldexp(static_cast<double>(rnd() >> 11), -53 + static_cast<int>(rnd() % 80) - 40));
+        for (double v : {1125899906842624.0 / 1e8, 11258999.06842623, 11258999.06842624, 11258999.06842625, 0.5e-8, 1e-8,
+                         1.5e-8, 0.99999999, 9.999999999999999e6, 0.30000000000000004, 0.1 + 0.2, 1e-9, 123456.78901234,
+                         1000.0, 999.999999999999, 999.9999999999999, 1000.000000000001, 0.0636837780476, 1125.899906842624,
+                         1125.8999068426, 1e-12, 1.5e-12, 0.000000000001})
+            for (double w : {v, std::nextafter(v, 0.0), std::nextafter(v, 1e300)}) check(w);
     });
 
     RUN_TEST("3. strings: escaping round-trips, control characters, '/', Unicode escapes", {

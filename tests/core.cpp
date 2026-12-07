@@ -84,6 +84,16 @@ int main() {
         std::string nul = "{\"a\":\"x"; nul.push_back('\0'); nul += "\"}";
         hyperjson::PaddedBuffer b3(nul);
         assert(parser.scan(b3) == hyperjson::Error::UnescapedControlChar);
+        // a control byte right after a backslash is still a control byte (both stage-1 paths agree)
+        std::string esc_nul = "[\"\\"; esc_nul.push_back('\0'); esc_nul += "E\"]";
+        hyperjson::Document dn;
+        assert(dn.parse(esc_nul) == hyperjson::Error::UnescapedControlChar);
+        // strings with escapes and multi-byte UTF-8 next to the quotes, numbers ending at each delimiter
+        hyperjson::Document dv;
+        assert(dv.parse("[\"\\\"\xc3\xa9\",\"\xe3\x81\x82\",\"\xf0\x9f\x98\x80\",1,-2.5e3 ,3\t,4\n,5\r]") == hyperjson::Error::Ok);
+        assert(dv.root().size() == 8 && dv.root()[0].as_string() == "\"\xc3\xa9");
+        assert(dv.parse("[\"\xe3\x81\"]") == hyperjson::Error::InvalidUtf8);  // truncated right before the quote
+        assert(dv.parse("[\"a\\\xc3\xa9\"]") == hyperjson::Error::InvalidSyntax);
     });
 
     RUN_TEST("6. Valid 2/3/4-byte UTF-8 including 64-byte boundary split emoji", {

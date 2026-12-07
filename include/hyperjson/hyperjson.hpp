@@ -491,6 +491,37 @@ inline bool validate_utf8_range(const uint8_t* s, size_t n) noexcept {
     return validate_utf8_until(s, 0, n, n) != SIZE_MAX;
 }
 
+// The same verdict for a string's bytes s[0..n) where s[n] is its closing quote and the bytes
+// after it are readable: a sequence is checked with one 4-byte load (the quote, being ASCII,
+// fails any continuation test, so no sequence is read across it as valid).
+inline bool validate_utf8_string(const uint8_t* s, size_t n) noexcept {
+    size_t i = 0;
+    while (i < n) {
+        if ((load_le64(s + i) & 0x8080808080808080ULL) == 0) { i += 8; continue; }  // 8 ASCII bytes (any past n are too)
+        const uint8_t c = s[i];
+        if (c < 0x80) { ++i; continue; }
+        uint32_t w;
+        std::memcpy(&w, s + i, 4);
+#if !HYPERJSON_LITTLE_ENDIAN
+        w = __builtin_bswap32(w);
+#endif
+        const uint8_t c1 = static_cast<uint8_t>(w >> 8);
+        if ((w & 0xC0E0u) == 0x80C0u) {                                  // 110xxxxx 10xxxxxx
+            if (c < 0xC2) return false;
+            i += 2;
+        } else if ((w & 0xC0C0F0u) == 0x8080E0u) {                     // 1110xxxx 10xxxxxx 10xxxxxx
+            if ((c == 0xE0 && c1 < 0xA0) || (c == 0xED && c1 >= 0xA0)) return false;
+            i += 3;
+        } else if ((w & 0xC0C0C0F8u) == 0x808080F0u) {                 // 11110xxx and three continuations
+            if ((c == 0xF0 && c1 < 0x90) || (c == 0xF4 && c1 >= 0x90) || c > 0xF4) return false;
+            i += 4;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
 #if HYPERJSON_HAS_AVX512
 /**
  * Keiser-Lemire AVX-512 SIMD UTF-8 Validator (64 bytes per call, branchless!).
@@ -1106,6 +1137,10 @@ struct IsaSse {
 using Isa = IsaSse;
 #else
 using Isa = IsaScalar;
+#define HYPERJSON_ISA_SCALAR 1  // sax_run finds events byte by byte instead of through Stage1
+#endif
+#ifndef HYPERJSON_ISA_SCALAR
+#define HYPERJSON_ISA_SCALAR 0
 #endif
 
 HYPERJSON_INLINE uint64_t prefix_xor(uint64_t x) noexcept { return Isa::prefix_xor(x); }
@@ -3353,11 +3388,12 @@ Error sax_run(const char* d, size_t len, V& vis, const Options& opt) noexcept {
     constexpr bool kTyped = TypedNumbers<V>;
 
     KindStack stack(opt.max_depth);
-    Stage1<Isa> st;
     bool esc_err = false;
     auto ends_value = [](char c) {
         return c == ',' || c == '}' || c == ']' || c == ' ' || c == '\n' || c == '\r' || c == '\t';
     };
+#if !HYPERJSON_ISA_SCALAR
+    Stage1<Isa> st;
     alignas(64) uint8_t tail[64];
 
     // Where the last backslash seen so far sits, and each block's own backslash mask, so a
@@ -3413,6 +3449,111 @@ Error sax_run(const char* d, size_t len, V& vis, const Options& opt) noexcept {
         (out) = base + ctz64(ev);                                              \
         ev &= ev - 1;                                                          \
     } while (0)
+#define HYPERJSON_STRING_END(out) HYPERJSON_NEXT_EVENT(out)
+#define HYPERJSON_SCALAR_END(at)
+#define HYPERJSON_SKIP_SCALAR(at)
+#define HYPERJSON_NUMBER_END(at)
+#else
+    // No SIMD: building 64-bit class masks costs several word operations per input byte, string
+    // bytes included. Here the automaton reads the input directly: the next event is the next
+    // byte that is not whitespace (the automaton checks it, so nothing is classified twice), a
+    // string's end is found by scanning its bytes eight at a time for a quote, a backslash or a
+    // control byte, and a number or literal is stepped over once it is parsed. Each byte the
+    // automaton is given is one Stage1 would report, so the results and errors are the same.
+    size_t cur = 0;            // the next byte to look at
+    bool str_esc = false;      // the string closed last had a backslash
+    bool unclosed = false;     // the input ended inside a string
+    bool ctrl_err = false;     // a control byte inside a string
+    bool utf8_err = false;     // invalid UTF-8 inside a string (outside strings any byte >= 0x80 is a syntax error)
+    constexpr uint8_t kWs = CLS_SPACE | CLS_WS, kOp = CLS_SEP | CLS_BRACKET;
+    auto skip_ws = [&]() HYPERJSON_LAMBDA_INLINE {
+        if (cur < len && (CLS_256.v[data[cur]] & kWs)) {  // indentation: eight spaces per step
+            do {
+                ++cur;
+                while (load_le64(data + cur) == bytes_of(' ')) cur += 8;  // may pass len only over spaces
+            } while (cur < len && (CLS_256.v[data[cur]] & kWs));
+        }
+    };
+    // The closing quote of the string whose bytes start at cur.
+    auto string_end = [&](size_t& out) HYPERJSON_LAMBDA_INLINE -> bool {
+        bool esc = false;
+        uint64_t high = 0;  // the high bits of the words scanned: any non-ASCII byte
+        size_t i = cur;
+        for (;;) {
+            const uint64_t x = load_le64(data + i);  // may read into the padding past len
+            high |= x;
+            const uint64_t y = x ^ bytes_of('"'), z = x ^ bytes_of('\\');
+            const uint64_t lt20 = ~(((x & bytes_of(0x7F)) + bytes_of(0x60)) | x);
+            const uint64_t zq = ~(((y & bytes_of(0x7F)) + bytes_of(0x7F)) | y);
+            const uint64_t zb = ~(((z & bytes_of(0x7F)) + bytes_of(0x7F)) | z);
+            uint64_t m = (lt20 | zq | zb) & bytes_of(0x80);
+            size_t next = i + 8;
+            // Every quote, backslash and control byte of these eight, in order, from one load.
+            for (; m; m &= m - 1) {
+                const unsigned k = ctz64(m) >> 3;
+                const size_t at = i + k;
+                if (HYPERJSON_UNLIKELY(at >= len)) break;
+                const uint8_t c = data[at];
+                if (HYPERJSON_LIKELY(c == '"')) {
+                    // The last word may hold bytes past the quote; then the range check decides.
+                    if (HYPERJSON_UNLIKELY(high & bytes_of(0x80)) && validate_utf8)
+                        utf8_err |= !validate_utf8_string(data + cur, at - cur);
+                    str_esc = esc;
+                    out = at;
+                    cur = at + 1;
+                    return true;
+                }
+                if (c == '\\') {
+                    esc = true;
+                    esc_err |= !valid_escape_at(d + at + 1, d);
+                    ctrl_err |= at + 1 < len && data[at + 1] < 0x20;  // an escaped control byte is still one (as in Stage1)
+                    if (k == 7) { next = at + 2; break; }      // the escaped byte opens the next word: skip it
+                    m &= ~(0x80ULL << (8 * (k + 1)));           // the escaped byte is not special
+                } else {
+                    ctrl_err = true;
+                }
+            }
+            i = next;
+            if (HYPERJSON_UNLIKELY(i >= len)) break;
+        }
+        unclosed = true;
+        return false;
+    };
+    // After the byte at `at`: the rest of a number or literal, when that byte starts one.
+    auto skip_scalar = [&](size_t at) HYPERJSON_LAMBDA_INLINE {
+        if (CLS_256.v[data[at]] & kOp) return;
+        while (cur < len && !(CLS_256.v[data[cur]] & (kWs | kOp | CLS_QUOTE))) ++cur;
+    };
+    // After a number the parser accepted: it ends at the first of , } ] space \n \r \t (what
+    // ends_number allows; no number character is one of them), found eight bytes at a time.
+    auto number_end = [&](size_t at) HYPERJSON_LAMBDA_INLINE {
+        size_t i = at;
+        for (;;) {
+            const uint64_t x = load_le64(data + i);
+            const uint64_t y = x ^ bytes_of(','), z = (x | bytes_of(0x20)) ^ bytes_of('}');  // ']' | 0x20 == '}'
+            const uint64_t lt21 = ~(((x & bytes_of(0x7F)) + bytes_of(0x5F)) | x);
+            const uint64_t zc = ~(((y & bytes_of(0x7F)) + bytes_of(0x7F)) | y);
+            const uint64_t zz = ~(((z & bytes_of(0x7F)) + bytes_of(0x7F)) | z);
+            const uint64_t m = (lt21 | zc | zz) & bytes_of(0x80);
+            if (m) { cur = i + (ctz64(m) >> 3); return; }
+            i += 8;
+        }
+    };
+    auto has_escape = [&](size_t, size_t) HYPERJSON_LAMBDA_INLINE -> bool { return str_esc; };
+#define HYPERJSON_NEXT_EVENT(out)                                               \
+    do {                                                                       \
+        skip_ws();                                                             \
+        if (HYPERJSON_UNLIKELY(cur >= len)) goto at_end;                       \
+        (out) = cur++;                                                         \
+    } while (0)
+#define HYPERJSON_STRING_END(out)                                               \
+    do {                                                                       \
+        if (HYPERJSON_UNLIKELY(!string_end(out))) goto at_end;                 \
+    } while (0)
+#define HYPERJSON_SCALAR_END(at) (cur = (at))   // a literal followed by a delimiter
+#define HYPERJSON_SKIP_SCALAR(at) skip_scalar(at)
+#define HYPERJSON_NUMBER_END(at) number_end(at)
+#endif
 
     // Direct-threaded RFC 8259 automaton: every grammar state is a code location, so a
     // separator costs a two-way compare instead of an indirect jump, and a string's
@@ -3444,25 +3585,29 @@ value:
             vis.on_array_end();
             goto after_value;
         case '"':
-            HYPERJSON_NEXT_EVENT(end);
+            HYPERJSON_STRING_END(end);
             if constexpr (kFlags) vis.on_string(std::string_view(d + pos + 1, end - pos - 1), has_escape(pos, end));
             else vis.on_string(std::string_view(d + pos + 1, end - pos - 1));
             goto after_value;
         case 't':
             if (HYPERJSON_UNLIKELY(std::memcmp(d + pos, "true", 4) != 0 || !ends_value(d[pos + 4]))) return Error::InvalidSyntax;
+            HYPERJSON_SCALAR_END(pos + 4);
             vis.on_bool(true);
             goto after_value;
         case 'f':
             if (HYPERJSON_UNLIKELY(std::memcmp(d + pos, "false", 5) != 0 || !ends_value(d[pos + 5]))) return Error::InvalidSyntax;
+            HYPERJSON_SCALAR_END(pos + 5);
             vis.on_bool(false);
             goto after_value;
         case 'n':
             if (HYPERJSON_UNLIKELY(std::memcmp(d + pos, "null", 4) != 0 || !ends_value(d[pos + 4]))) {
+                HYPERJSON_SKIP_SCALAR(pos);
                 double x;
                 if (!(opt.allow_nan_inf && parse_special(d + pos, x))) return Error::InvalidSyntax;
                 if constexpr (kTyped) vis.on_double(x, d + pos); else vis.on_number(x, d + pos);
                 goto after_value;
             }
+            HYPERJSON_SCALAR_END(pos + 4);
             vis.on_null();
             goto after_value;
         default: {  // a number, or a token that is not a value (rejected by the number grammar)
@@ -3477,9 +3622,11 @@ value:
                     const int r = lenient(e, n.d);
                     if (r == 2) { stack.pop(); vis.on_array_end(); goto after_value; }
                     if (r == 0) return e == Error::TypeMismatch ? Error::InvalidSyntax : e;
+                    HYPERJSON_SKIP_SCALAR(pos);
                     vis.on_double(n.d, d + pos);
                     goto after_value;
                 }
+                HYPERJSON_NUMBER_END(pos);
                 if (n.kind == NumKind::Int64) vis.on_int64(n.i, d + pos);
                 else if (n.kind == NumKind::UInt64) vis.on_uint64(n.u, d + pos);
                 else vis.on_double(n.d, d + pos);
@@ -3490,16 +3637,18 @@ value:
                     const int r = lenient(e, x);
                     if (r == 2) { stack.pop(); vis.on_array_end(); goto after_value; }
                     if (r == 0) return e == Error::TypeMismatch ? Error::InvalidSyntax : e;
+                    HYPERJSON_SKIP_SCALAR(pos);
                     vis.on_number(x, d + pos);
                     goto after_value;
                 }
+                HYPERJSON_NUMBER_END(pos);
                 vis.on_number(x, d + pos);
             }
             goto after_value;
         }
     }
 key:  // pos is an opening quote in key position
-    HYPERJSON_NEXT_EVENT(end);
+    HYPERJSON_STRING_END(end);
     if constexpr (kFlags) vis.on_key(std::string_view(d + pos + 1, end - pos - 1), has_escape(pos, end));
     else vis.on_key(std::string_view(d + pos + 1, end - pos - 1));
     HYPERJSON_NEXT_EVENT(pos);
@@ -3534,21 +3683,39 @@ done:  // the root value is complete
     if constexpr (Many) {
         complete = true;
         if constexpr (DocumentHooks<V>) vis.on_document_end();
+#if !HYPERJSON_ISA_SCALAR
         if (ev == 0 && !refill()) goto at_end;  // the stream is over
+#endif
         HYPERJSON_NEXT_EVENT(pos);              // the next document starts here
         complete = false;
         if constexpr (DocumentHooks<V>) vis.on_document_begin();
         goto value;
     } else {  // only whitespace may follow
+#if !HYPERJSON_ISA_SCALAR
         if (HYPERJSON_UNLIKELY(ev != 0 || refill())) return Error::InvalidSyntax;
+#else
+        skip_ws();
+        if (HYPERJSON_UNLIKELY(cur < len)) return Error::InvalidSyntax;
+#endif
         complete = true;
     }
 #undef HYPERJSON_NEXT_EVENT
+#undef HYPERJSON_STRING_END
+#undef HYPERJSON_SCALAR_END
+#undef HYPERJSON_SKIP_SCALAR
+#undef HYPERJSON_NUMBER_END
 at_end:
+#if !HYPERJSON_ISA_SCALAR
     if (HYPERJSON_UNLIKELY(st.prev_in_string != 0)) return Error::UnclosedString;
     if (HYPERJSON_UNLIKELY(st.ctrl_err != 0) && !opt.allow_invalid_unicode) return Error::UnescapedControlChar;
     if (HYPERJSON_UNLIKELY(esc_err)) return Error::InvalidSyntax;
     if (HYPERJSON_UNLIKELY(validate_utf8 && !utf8_final_ok<Isa>(st.utf8, data, len))) return Error::InvalidUtf8;
+#else
+    if (HYPERJSON_UNLIKELY(unclosed)) return Error::UnclosedString;
+    if (HYPERJSON_UNLIKELY(ctrl_err) && !opt.allow_invalid_unicode) return Error::UnescapedControlChar;
+    if (HYPERJSON_UNLIKELY(esc_err)) return Error::InvalidSyntax;
+    if (HYPERJSON_UNLIKELY(utf8_err)) return Error::InvalidUtf8;
+#endif
     if (HYPERJSON_UNLIKELY(!complete)) return stack.empty() ? Error::InvalidSyntax : Error::UnexpectedEnd;
     return Error::Ok;
 }

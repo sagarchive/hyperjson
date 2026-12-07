@@ -312,6 +312,142 @@ indents 1, 2, 4 and 8 (362 MB, through `write(&len)` and `to_string`); all tiers
 | records | 0.614× | 0.733× |
 | mesh | 0.749× | 0.888× |
 
+### 4.8 Doubles with up to 8 decimals skip the shortest-digit search (kept)
+
+**Bottleneck (measured).** Writing records.json ran at 0.77× yyjson. Splitting the file by field
+put the whole gap on its one double per record (`"score":0.37`): without it the rest wrote at
+0.97×; with a constant `0.5` in its place hyperjson still paid about 9 ns per double against
+yyjson's 5 ns, although a plain array of the same doubles costs both about 9 ns. Inside an
+object the double's latency is not hidden by the surrounding writes, and about 6.7 ns of it is
+the Dragonbox search (measured by replacing it with a fixed digit source).
+
+**Implementation.** Before the search, `write_double` tries r = round(v * 10^8). If
+v * 10^8 < 2^50, at most one number with 8 decimals rounds to v, because the rounding interval
+of v is narrower than 10^-8. So if r / 10^8 == v (one correctly rounded division of exact
+operands; guarded by `FLT_EVAL_METHOD == 0` like the parser's Clinger path), r's digits with
+the trailing zeros removed are the shortest representation, the same digits Dragonbox returns.
+Other values fall through to Dragonbox. The function is now forced inline: without that, mesh,
+whose doubles fail the check, lost 2-3%.
+
+**Rejected alongside.** Copying a string's quotes from the input in the same 16-byte copy as
+its text gave records +3% but cost github_events and update-center 3-4% (strings of 15-16
+bytes moved to the 32-byte path; limiting it to 14 bytes still cost 3%).
+
+**Correctness.** 35.9M values that take the new path match Dragonbox digit for digit; tests/write.cpp
+test 2 adds 9M cases (short decimals, their neighbours either side, the 2^50 edge) checked
+against `std::to_chars` and for round trip; all tiers pass.
+
+**Measurement** (`bench/results/experiments/double-8dec-ab.*`, old `6797a95` and new binaries,
+10 launches interleaved, paired against yyjson):
+
+| Write | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| records | 0.773× | 0.884× | +14.3% |
+| tiny_objects | 1.052× | 1.106× | +5.1% |
+| canada | 0.955× | 1.002× | +4.9% |
+| mesh | 0.889× | 0.931× | +4.7% |
+| citm_catalog | 1.039× | 1.016× | -2.2% |
+| github_events | 1.244× | 1.223× | -1.7% |
+| gsoc-2018 | 2.053× | 2.032× | -1.0% |
+
+Parse rows, whose code did not change, moved by up to 1.9% between the two binaries; read the
+three small write losses against that layout noise. The scalar build gains the same: records
++14.9%, canada +3.0%, mesh +2.6%.
+
+### 4.9 Pretty output sized once, no per-element room checks (kept)
+
+**Bottleneck (measured).** Compact output sizes its buffer once (6 bytes per input byte) and
+writes with no checks; pretty output took the checked path, which computes a worst case and
+tests the room before every element. Writing the same tree pretty-printed into a buffer known
+to be large enough, with the unchecked writer, moved tiny_objects from 0.76× to 1.09× of
+yyjson and records from 0.82× to 0.96×.
+
+**Implementation.** The tape builder keeps the deepest stack position it reaches (one compare
+per container opened) and the Document stores it. Pretty output adds to the compact text at
+most one newline, its indent (that many levels at most) and the space after a key per tape
+word, so `6 * input + words * (2 + indent * depth) + 64` bounds it. When that bound is at most
+32 bytes per input byte (indent up to 64, inputs up to 32 MB), the buffer is sized once and
+the unchecked writer runs; deep or wide-indent documents keep the checked path.
+
+**Correctness.** Output is byte-identical to the previous writer on all 40 corpus files at
+indents 1, 2, 4, 8 and 64, through `write`, `write_to` and `to_string`, for the root and a
+nested value (3.4 GB), built with ASan and UBSan; all tiers pass.
+
+**Measurement** (`bench/results/experiments/pretty-unchecked-ab.*`, before and after binaries,
+6 interleaved launches, minimum of 60 runs each, hyperjson indent 4 against
+`YYJSON_WRITE_PRETTY`; the paired suite ran alongside to check parsing):
+
+| Pretty write | Before (vs yyjson) | After |
+| --- | ---: | ---: |
+| tiny_objects | 0.742× | 1.111× |
+| records | 0.813× | 0.944× |
+| mesh | 0.893× | 0.961× |
+| canada | 1.160× | 1.327× |
+| citm_catalog | 1.239× | 1.466× |
+| github_events | 1.236× | 1.429× |
+| update-center | 1.380× | 1.671× |
+| twitter | 1.519× | 1.801× |
+| gsoc-2018 | 1.954× | 2.109× |
+
+Parse ratios in the paired run moved between -1.3% (tiny_objects) and +3.0% (records); compact
+writes, whose code did not change, moved up to +5%. Both are within the layout noise of §5.3.
+
+### 4.10 Portable build: events found byte by byte instead of through 64-bit class masks (kept)
+
+**Bottleneck (measured).** In the portable build (`-DHYPERJSON_FORCE_SCALAR`) the grammar check
+alone took 2.2-2.4× as long as yyjson's whole parse (twitter.json 291 µs against 123 µs; the
+tape added only 5-15%). Stage 1 classifies every byte of every 64-byte block into several
+masks: 64 table loads, then 3-5 SWAR mask builds of eight words each and a prefix XOR, about
+6-8 word operations per input byte, string bytes included. yyjson walks the text once and
+skips string bytes several at a time. A separate whole-input UTF-8 pass added 84-126 µs more
+(30-60% of yyjson's parse), most of it on pure ASCII.
+
+**Implementation.** Without SIMD, `sax_run` reads the input directly; the automaton is
+unchanged. The next event is the next byte that is not whitespace (indentation skipped eight
+spaces per step); the automaton checks that byte, so nothing is classified twice. A string's
+end is found by scanning eight bytes per load for a quote, a backslash or a control byte;
+each such byte of a word is handled in order, an escape is checked with `valid_escape_at`.
+A number's end is the first of `, } ] space \n \r \t` (the bytes `ends_number` accepts),
+found eight bytes at a time. UTF-8 is checked only inside strings that contain a byte
+>= 0x80 (outside strings such a byte is already a syntax error), by a validator that uses the
+closing quote as its bound (`validate_utf8_string`).
+
+**Correctness.** Every byte handed to the automaton is one Stage1 reports, and the errors are
+the same, checked by a differential run: the 29,741-file fuzz corpus, all corpus files and 3
+million mutated documents (quotes, backslashes, control bytes, invalid and valid multi-byte
+UTF-8, whitespace inserted, deleted or replaced), each under four option sets (default,
+`allow_invalid_unicode`, `allow_trailing_commas` + `allow_nan_inf`, no UTF-8 check), through
+`Document::parse`, `parse_sax` and `parse_sax_many`: error code and tree hash identical to the
+NEON build on all 12,119,036 results, the portable side built with ASan and UBSan. The first
+run found one difference, a control byte right after a backslash (`UnescapedControlChar` in
+Stage1, `InvalidSyntax` here), fixed and added to tests/core.cpp. All tiers pass.
+
+**Rejected alongside.** Branch-free escape masks per word (Stage1's carry arithmetic on eight
+bits): escape-heavy text +12%, but gsoc-2018 -11%; real data has few escapes.
+
+**Measurement** (`bench/results/experiments/scalar-bytewise-ab.*`, portable binaries before
+and after, 10 launches interleaved, paired against yyjson's normal build; the NEON build was
+run alongside, 5 launches, and did not change: every row within ±0.7%):
+
+| Portable build, build a tree | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| gsoc-2018 | 0.453× | 1.103× | +143% |
+| citm_catalog | 0.383× | 0.789× | +106% |
+| github_events | 0.421× | 0.663× | +58% |
+| twitter | 0.374× | 0.578× | +55% |
+| update-center | 0.483× | 0.647× | +34% |
+| tiny_objects | 0.485× | 0.593× | +22% |
+| canada | 0.539× | 0.657× | +22% |
+| records | 0.522× | 0.547× | +5% |
+| mesh | 0.602× | 0.618× | +3% |
+| strings_escape_heavy | 1.921× | 1.181× | -39% |
+| struct mapping (serde) | 0.590× | 0.679× | +15% |
+
+Escape-heavy text (a backslash every three bytes) loses because each escape is now a branch
+rather than a bit in a mask; it stays ahead of yyjson. The portable build is still behind on
+the other files: what remains is per token (records, tiny_objects, mesh, canada: number
+parsing and the tape) and, on twitter, the UTF-8 check of its many non-ASCII strings.
+
 ## 5. Final benchmark comparison
 
 Ratio = hyperjson throughput / yyjson throughput, median of 93 per-pair ratios (3 launches ×

@@ -244,7 +244,7 @@ private:
     void take(Document& o) noexcept {
         owned_ = std::move(o.owned_);
         base_ = owned_.ptr ? owned_.data() : o.base_;
-        tape_ = o.tape_; tape_n_ = o.tape_n_;
+        tape_ = o.tape_; tape_n_ = o.tape_n_; depth_ = o.depth_;
         arena_ = std::move(o.arena_);
         lazy_ = std::move(o.lazy_);
         has_lazy_ = o.has_lazy_;
@@ -294,6 +294,7 @@ private:
     size_t input_len_ = 0;
     uint64_t* tape_ = nullptr;
     size_t tape_n_ = 0;
+    size_t depth_ = 0;             // deepest container nesting in the tape (sizes pretty output)
     // Decodes the escaped string at tape index i on first use, under a lock, and publishes it by
     // rewriting the tape word (a release store); later reads take the lock-free path above.
     HYPERJSON_NOINLINE std::string_view decode_lazy(size_t i) const noexcept {
@@ -347,6 +348,7 @@ struct TapeBuilder {
     Frame* st;
     Frame* sp;
     Frame* st_end;
+    Frame* hi;         // the deepest the stack has been
     Error err = Error::Ok;
 
     TapeBuilder(Document& d, const char* b, size_t input_len, size_t max_depth) : doc(d), base(b) {
@@ -354,10 +356,10 @@ struct TapeBuilder {
         const size_t frames = Checked ? 64 : (max_depth < input_len ? max_depth : input_len) + 4;
         t = static_cast<uint64_t*>(std::malloc(cap * sizeof(uint64_t)));
         st = static_cast<Frame*>(std::malloc(frames * sizeof(Frame)));
-        if (!t || !st) { err = Error::OutOfMemory; w = wend = t; sp = st_end = st; return; }
+        if (!t || !st) { err = Error::OutOfMemory; w = wend = t; sp = st_end = hi = st; return; }
         w = t;
         wend = t + cap;
-        sp = st;
+        sp = hi = st;
         st_end = st + frames;
         *w++ = detail::make_tag(detail::T_ROOT, 0);
     }
@@ -395,6 +397,7 @@ struct TapeBuilder {
         if constexpr (Checked) { if (HYPERJSON_UNLIKELY(sp == st_end) && !grow_stack()) return; }
         ++cnt;
         *sp++ = {w, cnt};   // the parent's count includes this child; the child starts at 0
+        hi = sp > hi ? sp : hi;
         cnt = 0;
         *w++ = detail::make_tag(type, 0);
     }
@@ -402,6 +405,7 @@ struct TapeBuilder {
         const size_t n = static_cast<size_t>(sp - st), cap = static_cast<size_t>(st_end - st);
         auto* ns = static_cast<Frame*>(std::realloc(st, cap * 2 * sizeof(Frame)));
         if (!ns) { fail(); return false; }
+        hi = ns + (hi - st);
         st = ns;
         sp = ns + n;
         st_end = ns + cap * 2;
@@ -506,6 +510,7 @@ inline Error Document::build_tape(const char* data, size_t len, const Options& o
     b.t[0] |= static_cast<uint64_t>(b.w - b.t) - 1;
     tape_ = b.t;
     tape_n_ = static_cast<size_t>(b.w - b.t);
+    depth_ = static_cast<size_t>(b.hi - b.st);
     b.t = nullptr;
     return Error::Ok;
 }
@@ -514,6 +519,7 @@ inline Error Document::build(const char* data, size_t len, const Options& opt) {
     std::free(tape_);
     tape_ = nullptr;
     tape_n_ = 0;
+    depth_ = 0;
     arena_.clear();
     lazy_.reset();
     has_lazy_ = false;
@@ -1078,6 +1084,16 @@ inline Error write_value(const Document& d, size_t i, const WriteOptions& opt, O
     if (!opt.indent && len <= (size_t(32) << 20)) {
         if (!out.room(kCompactBound * len + 64)) return Error::OutOfMemory;
         return serialize_tape<false, false>(d, i, opt, out);
+    }
+    if (opt.indent && len <= (size_t(32) << 20) && opt.indent <= 64) {
+        // Pretty output adds to the compact text at most one newline, its indent (depth_ levels
+        // at most) and the space after a key per tape word; when that bound is modest the buffer
+        // is sized once here too and nothing is checked per element.
+        const size_t bound = kCompactBound * len + d.tape_n_ * (2 + opt.indent * d.depth_) + 64;
+        if (bound <= 32 * len + 4096) {
+            if (!out.room(bound)) return Error::OutOfMemory;
+            return serialize_tape<true, false>(d, i, opt, out);
+        }
     }
     out.room(len + (opt.indent ? len : 0) + 64);
     return opt.indent ? serialize_tape<true>(d, i, opt, out) : serialize_tape<false>(d, i, opt, out);
