@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <cfloat>
 #include <cmath>
 #include <string>
 #include <string_view>
@@ -1806,6 +1807,33 @@ HYPERJSON_INLINE bool parse_decimal_neon(const char* q0, bool neg, double& out) 
 }
 #endif
 
+// Short decimals, by Clinger's fast path. When a token is n integer digits, '.', f fraction
+// digits and no exponent with n + f <= 15, all its digits read as one integer m < 10^15 < 2^53,
+// so m and 10^f (f <= 7 here) are exact doubles and IEEE 754 rounds the single division m / 10^f
+// correctly: the result is the correctly rounded value of the token, as Eisel-Lemire would give,
+// for a division instead of a 128-bit multiply. Needs double arithmetic without extended
+// intermediates (FLT_EVAL_METHOD == 0); elsewhere the general paths handle every number.
+HYPERJSON_INLINE double clinger(uint64_t m, unsigned f, bool neg) noexcept {
+    static constexpr double P10[8] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7};
+    const double v = static_cast<double>(m) / P10[f];
+    return neg ? -v : v;
+}
+// 1-7 integer digits (k1 of them, the first 8 bytes in c), '.', 1-7 fraction digits, then a
+// number delimiter. false for anything else.
+HYPERJSON_INLINE bool short_decimal(const char* p, uint64_t c, unsigned k1, bool neg, double& out) noexcept {
+#if !defined(FLT_EVAL_METHOD) || FLT_EVAL_METHOD == 0
+    if (k1 >= 8 || p[k1] != '.') return false;
+    const uint64_t c2 = load_le64(p + k1 + 1);
+    const unsigned f = leading_digits(c2);
+    if (f - 1 >= 7 || !ends_number(p[k1 + 1 + f])) return false;
+    out = clinger(chunk_value(c, k1) * POW10_U64[f] + chunk_value(c2, f), f, neg);
+    return true;
+#else
+    (void)p; (void)c; (void)k1; (void)neg; (void)out;
+    return false;
+#endif
+}
+
 #if HYPERJSON_HAS_NEON
 // The 16 fraction digits of a left-aligned window (digits beyond the first L zeroed), as an
 // integer: digit i weighs 10^(15-i).
@@ -1836,6 +1864,12 @@ HYPERJSON_INLINE bool parse_decimal_window(const char* p, uint64_t c, unsigned k
     if (HYPERJSON_UNLIKELY(nd == 0)) return false;  // 16+ fraction digits
     const unsigned L = ctz64(nd) >> 2;
     if (HYPERJSON_UNLIKELY(L == 0 || !ends_number(static_cast<char>(f[L])))) return false;
+#if !defined(FLT_EVAL_METHOD) || FLT_EVAL_METHOD == 0
+    if (L <= 7) {  // at most 3 + 7 digits: exact by Clinger (see short_decimal)
+        out = clinger(chunk_value(c, k1) * POW10_U64[L] + chunk_value(load_le64(f), L), L, neg);
+        return true;
+    }
+#endif
     const uint64_t W = chunk_value(c, k1) * 10000000000000000ULL + window_value(d, L);
     if (W == 0) { out = neg ? -0.0 : 0.0; return true; }
     return eisel_lemire(W, -16, neg, out);
@@ -1866,9 +1900,10 @@ HYPERJSON_INLINE bool integer_magnitude(const char* p, uint64_t c, uint64_t& mag
 HYPERJSON_INLINE Error parse_double_rest(const char* start, const char* p, bool neg, uint64_t c, unsigned k1, double& out) noexcept {
 #if HYPERJSON_HAS_NEON
     if (parse_decimal_window(p, c, k1, neg, out)) return Error::Ok;  // < 1000: cannot overflow
+    if (short_decimal(p, c, k1, neg, out)) return Error::Ok;         // 4 to 7 integer digits
     if (parse_decimal_neon(p, neg, out)) return std::isinf(out) ? Error::NumberOverflow : Error::Ok;
 #else
-    (void)c; (void)k1;
+    if (short_decimal(p, c, k1, neg, out)) return Error::Ok;
 #endif
     const char* const int_start = p;
 

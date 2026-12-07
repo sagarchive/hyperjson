@@ -257,7 +257,7 @@ int main() {
         }
     });
 
-    RUN_TEST("18. parse_double_fast is exact (20k random %.17g round-trips + edge cases)", {
+    RUN_TEST("18. parse_double_fast is exact (20k random %.17g round-trips, 1M short decimals, edge cases)", {
         uint64_t s = 0x9E3779B97F4A7C15ULL;
         char txt[128] = {};  // the parser reads up to 32 bytes past a number: pad
         for (int i = 0; i < 20000; ++i) {
@@ -270,6 +270,33 @@ int main() {
             assert(hyperjson::detail::parse_double_fast(txt, got) == hyperjson::Error::Ok);
             assert(got == want);
         }
+        // Short decimals (the Clinger path: 1-7 integer digits, 1-7 fraction digits, no exponent)
+        // and their neighbours (8 digits on either side), against strtod, bit for bit, through
+        // both parse_double_fast and parse_number.
+        for (int i = 0; i < 1000000; ++i) {
+            s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+            const int ni = 1 + int(s % 8), nf = 1 + int((s >> 3) % 8);
+            uint64_t r = s >> 6;
+            int k = 0;
+            if (s >> 63) txt[k++] = '-';
+            for (int j = 0; j < ni; ++j, r /= 10) txt[k++] = char('0' + (j == 0 && ni > 1 ? 1 + r % 9 : r % 10));
+            if (((s >> 9) & 15) == 0) txt[k - 1] = '0';   // trailing zeros of the integer part
+            if (ni == 1 && ((s >> 13) & 3) == 0) txt[k - 1] = '0';  // "0.xxx"
+            txt[k++] = '.';
+            s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+            r = s;
+            for (int j = 0; j < nf; ++j, r /= 10) txt[k++] = char('0' + r % 10);
+            txt[k++] = ',';
+            txt[k] = 0;
+            const double want = std::strtod(txt, nullptr);
+            double got = -1;
+            assert(hyperjson::detail::parse_double_fast(txt, got) == hyperjson::Error::Ok);
+            assert(std::memcmp(&got, &want, 8) == 0);
+            hyperjson::detail::Number n;
+            assert(hyperjson::detail::parse_number(txt, n) == hyperjson::Error::Ok && n.kind == hyperjson::detail::NumKind::Double);
+            assert(std::memcmp(&n.d, &want, 8) == 0);
+            std::memset(txt, 0, 40);
+        }
         double d = 0;
         auto pd = [&](std::string s) {  // pad: the parser reads up to 32 bytes from the start of a number
             s.append(64, ' ');
@@ -280,6 +307,12 @@ int main() {
         assert(pd("1e999,") == hyperjson::Error::NumberOverflow);
         assert(pd("4.9406564584124654e-324,") == hyperjson::Error::Ok && d == 4.9406564584124654e-324);
         assert(pd("123456789012345678901234567890,") == hyperjson::Error::Ok && d == 1.2345678901234568e29);
+        assert(pd("-0.0,") == hyperjson::Error::Ok && d == 0 && std::signbit(d));
+        assert(pd("9999999.9999999,") == hyperjson::Error::Ok && d == 9999999.9999999);
+        assert(pd("0.1,") == hyperjson::Error::Ok && d == 0.1);
+        assert(pd("1.5e3,") == hyperjson::Error::Ok && d == 1500.0);
+        assert(pd("1.5e,") == hyperjson::Error::InvalidSyntax);
+        assert(pd("1.5.5,") == hyperjson::Error::InvalidSyntax);
         // strict grammar
         assert(pd("1.,") == hyperjson::Error::InvalidSyntax);
         assert(pd("1e,") == hyperjson::Error::InvalidSyntax);
