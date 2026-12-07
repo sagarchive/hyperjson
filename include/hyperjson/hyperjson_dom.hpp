@@ -865,10 +865,24 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
     const size_t mult = opt.escape_unicode ? 12 : 6;
     Error status = Error::Ok;
 
-    // The open containers: only each parent's end index is kept. Whether the parent is an object
-    // is in its end word's tag, and after a child the parent is never at its first element.
-    std::vector<size_t> stack;
-    stack.reserve(64);
+    // The open containers, innermost last: each parent's end index and whether it is an object,
+    // as end << 1 | object (so closing a child reads no tape word). After a child the parent is
+    // never at its first element. The first 64 levels live in a local array, with no allocation
+    // per write; deeper documents continue on the heap.
+    size_t frames[64];
+    size_t nframes = 0;
+    std::vector<size_t> deep;
+    auto push_frame = [&](size_t f) HYPERJSON_LAMBDA_INLINE {
+        if (HYPERJSON_LIKELY(nframes < 64)) frames[nframes] = f; else deep.push_back(f);
+        ++nframes;
+    };
+    auto pop_frame = [&]() HYPERJSON_LAMBDA_INLINE -> size_t {
+        --nframes;
+        if (HYPERJSON_LIKELY(nframes < 64)) return frames[nframes];
+        const size_t f = deep.back();
+        deep.pop_back();
+        return f;
+    };
     size_t depth = 0;
 
     char* p = out.p + out.n;
@@ -959,11 +973,11 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
                 --depth;
                 if (Pretty && !first) put_newline(depth);
                 *p++ = obj ? '}' : ']';
-                if (stack.empty()) break;
+                if (nframes == 0) break;
                 j = end + 1;
-                end = stack.back();
-                stack.pop_back();
-                obj = tag_of(t[end]) == T_OBJ_END;
+                const size_t f = pop_frame();
+                end = f >> 1;
+                obj = (f & 1) != 0;
                 first = false;
                 continue;
             }
@@ -1026,7 +1040,7 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
                         j = cend + 1;
                         continue;
                     }
-                    stack.push_back(end);
+                    push_frame(end << 1 | static_cast<size_t>(obj));
                     *p++ = vt == T_OBJ ? '{' : '[';
                     end = cend;
                     j = vi + 1;

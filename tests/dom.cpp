@@ -354,6 +354,32 @@ int main(int argc, char** argv) {
         assert(files >= 10);
     });
 
+    RUN_TEST("11. writing past 64 levels: objects and arrays alternate, each parent resumes as its own kind", {
+        // Level i is {"k":<child>,"z":i} or [<child>,i], so after every child the writer must know
+        // again whether its parent is an object; the first 64 levels and the deeper ones are kept
+        // in different places.
+        for (int depth : {1, 63, 64, 65, 66, 128, 300}) {
+            std::string j = "0";
+            for (int i = depth - 1; i >= 0; --i) {
+                const std::string n = std::to_string(i);
+                j = i % 2 == 0 ? "{\"k\":" + j + ",\"z\":" + n + "}" : "[" + j + "," + n + "]";
+            }
+            Document d;
+            Options o;
+            o.max_depth = 1000;
+            assert(d.parse(j, o) == Error::Ok);
+            assert(d.root().to_string() == j);
+            size_t len = 0;
+            char* w = d.root().write(&len);
+            assert(w && std::string_view(w, len) == j);
+            std::free(w);
+            WriteOptions pretty;
+            pretty.indent = 2;
+            Document back;
+            assert(back.parse(d.root().to_string(pretty), o) == Error::Ok && back.root().to_string() == j);
+        }
+    });
+
     std::cout << "\nALL " << g_passed << " TESTS PASSED!\n";
     return 0;
 }
