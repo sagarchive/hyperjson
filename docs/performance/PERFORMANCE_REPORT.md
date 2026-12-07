@@ -284,6 +284,34 @@ launches, load average about 2):
 | write citm_catalog, scalar | 0.925× | 1.045× | +13.0% |
 | every other workload, both builds | | | within ±2.5% |
 
+### 4.7 Pretty output: indents as 16-byte stores (`eccebbd`, kept)
+
+**Bottleneck (measured).** `bench_dom` at `aed534f` showed pretty-printing behind yyjson on
+tiny_objects (0.50×), records (0.62×), mesh and citm_catalog (0.75×); the paired suite only
+covers compact output, so this had not been seen. Every line of pretty output called `memset`
+for an indent of a few bytes, one or two calls per element.
+
+**Implementation.** The indent is written as 16-byte stores of spaces; the last store may pass it
+by up to 15 bytes, inside the 64 bytes of slack that the `ensure()` before every newline keeps.
+
+**Correctness.** Output is byte-identical to the previous writer on all 40 corpus files at
+indents 1, 2, 4 and 8 (362 MB, through `write(&len)` and `to_string`); all tiers pass.
+
+**Measurement** (`bench/results/experiments/pretty-indent-ab.*`, hyperjson indent 4 against
+`YYJSON_WRITE_PRETTY`, 6 interleaved launches, minimum of 100 runs each; not paired):
+
+| Pretty write | Before (vs yyjson) | After |
+| --- | ---: | ---: |
+| citm_catalog | 0.748× | 1.178× |
+| update-center | 0.912× | 1.391× |
+| github_events | 0.921× | 1.262× |
+| twitter | 1.046× | 1.536× |
+| canada | 1.008× | 1.125× |
+| gsoc-2018 | 1.757× | 1.970× |
+| tiny_objects | 0.518× | 0.756× |
+| records | 0.614× | 0.733× |
+| mesh | 0.749× | 0.888× |
+
 ## 5. Final benchmark comparison
 
 Ratio = hyperjson throughput / yyjson throughput, median of 93 per-pair ratios (3 launches ×
