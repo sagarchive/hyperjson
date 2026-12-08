@@ -837,6 +837,19 @@ namespace detail::spx {
 inline thread_local size_t g_tried = 0, g_taken = 0;
 #endif
 
+// A newline followed by n - 1 spaces, for n = 1..32: the bytes it should be (p) and which of them count (m), as four little-endian
+// words. Indented text is read by guessing its indent from the nesting depth (see skip_ws below).
+inline constexpr struct IndTab {
+    uint64_t p[33][4] = {}, m[33][4] = {};
+    constexpr IndTab() {
+        for (int n = 1; n <= 32; ++n)
+            for (int b = 0; b < n; ++b) {
+                p[n][b >> 3] |= uint64_t(b == 0 ? 0x0A : 0x20) << (8 * (b & 7));
+                m[n][b >> 3] |= uint64_t(0xFF) << (8 * (b & 7));
+            }
+    }
+} kInd{};
+
 inline constexpr struct WsTab {
     bool v[256] = {};
     constexpr WsTab() { v[' '] = v['\n'] = v['\r'] = v['\t'] = true; }
@@ -872,6 +885,7 @@ inline bool parse(TapeBuilder<false>& b, const uint8_t* const buf, const size_t 
     uint8_t c;
     const uint8_t* k;
     const uint8_t* start;
+    [[maybe_unused]] uint8_t ind = 0;          // the spaces per nesting level in indented text, as last seen
     [[maybe_unused]] bool ws_long = false;                      // was the last run of whitespace long?
     bool long_key = false, long_val = false;   // was the last key / value string 16 bytes or more?
     size_t debt = 0;                           // slow-path work so far, in bytes of text it would take the staged parser
@@ -952,23 +966,44 @@ inline bool parse(TapeBuilder<false>& b, const uint8_t* const buf, const size_t 
         cnt = b.cnt;
         return b.err == Error::Ok;
     };
-    auto skip_ws = [&]() HYPERJSON_LAMBDA_INLINE -> bool {
+    const auto depth = [&]() HYPERJSON_LAMBDA_INLINE { return static_cast<size_t>(sp - st); };   // open containers
+    // lvl: the nesting level the text that follows is indented to, if it is indented. In indented text the whitespace before a token
+    // is a newline and lvl * (the spaces per level) spaces, so its length is known from the depth, with no data on the way to the next token's
+    // address: the guess is checked against the bytes with two word compares, and anything else is skipped as before.
+    auto skip_ws = [&]([[maybe_unused]] size_t lvl) HYPERJSON_LAMBDA_INLINE -> bool {
         if (HYPERJSON_UNLIKELY(*cur <= ' ')) {
 #if !HYPERJSON_HAS_SIMD
             if (cur[1] > ' ' && sp::is_ws(*cur)) { ++cur; return true; }   // a single space (": ") or newline: no call
             if (!sp::is_ws(*cur)) return true;
             {
+                const size_t n = 1 + static_cast<size_t>(ind) * lvl;
+                if (HYPERJSON_LIKELY(n <= 32)) {
+                    uint64_t x = (load_le64(cur) ^ kInd.p[n][0]) & kInd.m[n][0];
+                    x |= (load_le64(cur + 8) ^ kInd.p[n][1]) & kInd.m[n][1];
+                    if (n > 16) {
+                        x |= (load_le64(cur + 16) ^ kInd.p[n][2]) & kInd.m[n][2];
+                        x |= (load_le64(cur + 24) ^ kInd.p[n][3]) & kInd.m[n][3];
+                    }
+                    if (HYPERJSON_LIKELY(x == 0 && cur[n] > ' ')) { cur += n; return true; }
+                }
+                const uint8_t* const b0 = cur;
+                auto learn = [&]() HYPERJSON_LAMBDA_INLINE {   // an indented line that was not as guessed: take its spaces per level from here
+                    const size_t run = static_cast<size_t>(cur - b0);
+                    if (*b0 == '\n' && lvl != 0 && run - 1 != static_cast<size_t>(ind) * lvl && (run - 1) % lvl == 0 && (run - 1) / lvl <= 15)
+                        ind = static_cast<uint8_t>((run - 1) / lvl);
+                };
                 // Short runs (indentation of a few levels) a byte at a time, which the branch predictor follows; after a long run, words.
                 if (ws_long) {
-                    const uint8_t* const before = cur;
                     cur = sp::skip_ws_slow(cur, end);
-                    ws_long = cur - before > 8;
+                    ws_long = cur - b0 > 8;
+                    learn();
                     return true;
                 }
                 const uint8_t* const lim = cur + 8;
                 do ++cur; while (kWsTab.v[*cur] && cur < lim);
                 if (HYPERJSON_UNLIKELY(cur == lim && kWsTab.v[*cur])) { cur = sp::skip_ws_slow(cur, end); ws_long = true; }
                 if (cur > end) cur = end;
+                learn();
                 return true;
             }
 #endif
@@ -1078,7 +1113,7 @@ value:   // cur at the first byte of a value
     }
     if (c == '{') {
         ++cur;
-        if (HYPERJSON_UNLIKELY(!skip_ws())) return false;
+        if (HYPERJSON_UNLIKELY(!skip_ws(depth() + 1))) return false;
         if (*cur == '}') {
             if (!put_empty(detail::T_OBJ, detail::T_OBJ_END)) return false;
             ++cur;
@@ -1089,7 +1124,7 @@ value:   // cur at the first byte of a value
     }
     if (c == '[') {
         ++cur;
-        if (HYPERJSON_UNLIKELY(!skip_ws())) return false;
+        if (HYPERJSON_UNLIKELY(!skip_ws(depth() + 1))) return false;
         if (*cur == ']') {
             if (!put_empty(detail::T_ARR, detail::T_ARR_END)) return false;
             ++cur;
@@ -1147,7 +1182,7 @@ number_full: {   // anything but a short integer: the strict number grammar, the
 }
 
 obj_key:
-    if (HYPERJSON_UNLIKELY(!skip_ws())) return false;
+    if (HYPERJSON_UNLIKELY(!skip_ws(depth()))) return false;
     if (HYPERJSON_UNLIKELY(*cur != '"')) return false;
     k = scan_str(cur + 1, long_key);
     if (HYPERJSON_UNLIKELY(!k)) return false;
@@ -1159,17 +1194,17 @@ obj_key:
         if (cur >= end || *cur != ':') return false;
     }
     ++cur;
-    if (HYPERJSON_UNLIKELY(!skip_ws())) return false;
+    if (HYPERJSON_UNLIKELY(!skip_ws(depth()))) return false;
     goto value;
 
 after_value:
     if (sp == st) goto done;
-    if (HYPERJSON_UNLIKELY(!skip_ws())) return false;
+    if (HYPERJSON_UNLIKELY(!skip_ws(depth() - 1))) return false;
     c = *cur;
     if (c == ',') {
         ++cur;
         if (in_obj) goto obj_key;
-        if (HYPERJSON_UNLIKELY(!skip_ws())) return false;
+        if (HYPERJSON_UNLIKELY(!skip_ws(depth()))) return false;
         goto value;
     }
     if (c == (in_obj ? '}' : ']')) {

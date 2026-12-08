@@ -36,27 +36,27 @@ Apple M5, Apple Clang, SIMD build unless stated. Above 1.0 hyperjson is faster.
 
 | Workload | hyperjson / yyjson | No-SIMD build |
 | --- | ---: | ---: |
-| Build a tree, canada | 0.99× | 1.20× |
-| Build a tree, citm_catalog | 1.00× | 0.90× |
-| Build a tree, github_events | 1.13× | 0.90× |
-| Build a tree, gsoc-2018 | 1.47× | 1.33× |
-| Build a tree, mesh | 1.00× | 1.14× |
+| Build a tree, canada | 0.99× | 1.19× |
+| Build a tree, citm_catalog | 1.00× | 1.18× |
+| Build a tree, github_events | 1.13× | 0.98× |
+| Build a tree, gsoc-2018 | 1.46× | 1.39× |
+| Build a tree, mesh | 0.99× | 1.10× |
 | Build a tree, records | 0.97× | 1.02× |
-| Build a tree, strings_escape_heavy | 3.57× | 1.23× |
-| Build a tree, tiny_objects | 0.91× | 0.90× |
-| Build a tree, twitter | 1.02× | 0.74× |
-| Build a tree, update-center | 1.13× | 0.95× |
+| Build a tree, strings_escape_heavy | 3.57× | 1.24× |
+| Build a tree, tiny_objects | 0.91× | 0.84× |
+| Build a tree, twitter | 1.03× | 0.87× |
+| Build a tree, update-center | 1.13× | 0.96× |
 | Serialize a tree, canada | 1.02× | 0.89× |
-| Serialize a tree, citm_catalog | 1.02× | 1.00× |
-| Serialize a tree, github_events | 1.21× | 1.18× |
-| Serialize a tree, gsoc-2018 | 2.03× | 1.43× |
-| Serialize a tree, mesh | 1.30× | 1.13× |
+| Serialize a tree, citm_catalog | 1.02× | 1.01× |
+| Serialize a tree, github_events | 1.21× | 1.20× |
+| Serialize a tree, gsoc-2018 | 2.03× | 1.44× |
+| Serialize a tree, mesh | 1.30× | 1.12× |
 | Serialize a tree, records | 0.93× | 0.92× |
-| Serialize a tree, strings_escape_heavy | 1.46× | 1.59× |
-| Serialize a tree, tiny_objects | 1.03× | 1.10× |
-| Serialize a tree, twitter | 1.29× | 1.26× |
-| Serialize a tree, update-center | 1.31× | 1.26× |
-| Struct mapping, user_records | 1.09× | 1.25× |
+| Serialize a tree, strings_escape_heavy | 1.47× | 1.58× |
+| Serialize a tree, tiny_objects | 1.04× | 1.09× |
+| Serialize a tree, twitter | 1.29× | 1.24× |
+| Serialize a tree, update-center | 1.31× | 1.28× |
+| Struct mapping, user_records | 1.10× | 1.24× |
 
 Files are described in `bench/gen_corpora.py` (generated) and `make fetch-real` (real-world).
 

@@ -543,6 +543,55 @@ int main(int argc, char** argv) {
             assert(d.parse("[\"" + t + "\"]") == Error::Ok);
             assert(d.root()[0].as_string().size() == 300000 * 4);   // 'a', two bytes of e-acute, a newline
         }
+        // indented text, whose whitespace the no-SIMD builder skips by guessing the indent from the depth: every indent width, depth past what
+        // the guess covers, and one byte of an indent or its neighbourhood changed (tab, control byte, CR, extra space, other bytes)
+        {
+            std::mt19937_64 rng(21);
+            std::function<std::string(int)> gen = [&](int depth) -> std::string {
+                const int kind = static_cast<int>(rng() % (depth > 9 ? 4 : 8));
+                switch (kind) {
+                    case 0: return std::to_string(static_cast<int>(rng() % 1000));
+                    case 1: return "\"s" + std::to_string(rng() % 100) + "\"";
+                    case 2: return rng() % 2 ? "true" : "null";
+                    case 3: return "1.5";
+                    case 4: case 5: {
+                        std::string a = "[";
+                        const int n = static_cast<int>(rng() % 4);
+                        for (int i = 0; i < n; ++i) a += (i ? "," : "") + gen(depth + 1);
+                        return a + "]";
+                    }
+                    default: {
+                        std::string o = "{";
+                        const int n = static_cast<int>(rng() % 4);
+                        for (int i = 0; i < n; ++i) o += (i ? "," : "") + std::string("\"k") + std::to_string(i) + "\":" + gen(depth + 1);
+                        return o + "}";
+                    }
+                }
+            };
+            for (int i = 0; i < 6000; ++i) {
+                Document d;
+                std::string j = "[" + gen(0) + "," + gen(0) + "]";
+                if (i % 7 == 0) { j = "{\"a\":"; for (int k = 0; k < 40 + static_cast<int>(rng() % 10); ++k) j += (k % 2 ? "{\"b\":" : "["); j += "1"; for (int k = 0; k < 0; ++k) {} j += "}"; }   // deep, then broken or not
+                if (d.parse(j) != Error::Ok) { agree(j); continue; }
+                WriteOptions w;
+                w.indent = std::array<size_t, 6>{1, 2, 3, 4, 8, 16}[rng() % 6];
+                std::string t = d.root().to_string(w);
+                agree(t);
+                if (t.size() > 4) {
+                    const size_t at = rng() % t.size();
+                    const char junk[] = {'\t', '\x01', '\r', ' ', '\n', 'x', '"', '\x7f', '\0'};
+                    std::string m = t;
+                    const int how = static_cast<int>(rng() % 4);
+                    if (how == 0) m[at] = junk[rng() % sizeof junk];
+                    else if (how == 1) m.insert(at, 1, junk[rng() % sizeof junk]);
+                    else if (how == 2) m.erase(at, 1);
+                    else m.insert(at, std::string(rng() % 40, ' '));
+                    agree(m);
+                }
+                agree(t + "  \n");
+                agree(t.substr(0, t.size() / 2));
+            }
+        }
         // a string that needs the two-word form, and keys / values with escapes
         agree("[\"" + std::string((1u << 20) + 5, 'x') + "\",1]");
         agree("{\"" + std::string(40, 'k') + "\\n\":\"v\\u00e9\",\"b\":[\"\\ud83d\\ude00\"]}");

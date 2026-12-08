@@ -173,7 +173,7 @@ its ratio, and the limits of the comparison are in [docs/benchmarks.md](docs/ben
 | Serialize a tree, update-center.json | 1.66 | 7.40 | **9.74** | 1.32× |
 | Serialize a tree, twitter.json | 2.15 | 9.30 | **11.97** | 1.29× |
 | Serialize a tree, mesh.json | 0.51 | 2.25 | **2.93** | 1.30× |
-| Struct mapping, 10 MB of records (`from_json` against a yyjson read plus a hand-written copy; 1.25× in the portable build) | n/a | 2.51 | **2.73** | 1.09× |
+| Struct mapping, 10 MB of records (`from_json` against a yyjson read plus a hand-written copy; 1.24× in the portable build) | n/a | 2.51 | **2.73** | 1.09× |
 
 Pretty-printing (4-space indent, against yyjson's pretty writer) is ahead on gsoc-2018.json (2.11×),
 twitter.json (1.80×), update-center.json (1.67×), citm_catalog.json (1.47×), github_events.json
@@ -190,16 +190,17 @@ and tiny_objects.json (1.02×, 1.02×, 1.03×).
 | Build a tree, tiny_objects.json (`{"a":0}` repeated) | 0.91× |
 | Serialize, records.json | 0.93× |
 | Pretty-print, records.json / mesh.json | 0.94× / 0.96× |
-| Portable build (`-DHYPERJSON_FORCE_SCALAR`), building a tree from twitter.json / github_events.json / update-center.json / citm_catalog.json / tiny_objects.json (ahead on gsoc-2018.json 1.33×, canada.json 1.20×, mesh.json 1.14×, strings_escape_heavy.json 1.23×; records.json level at 1.02×) | 0.74× / 0.90× / 0.95× / 0.90× / 0.90× |
-| Portable build, serializing records.json / canada.json (mesh.json is ahead at 1.13×) | 0.92× / 0.89× |
+| Portable build (`-DHYPERJSON_FORCE_SCALAR`), building a tree from twitter.json / update-center.json / github_events.json / tiny_objects.json (ahead on citm_catalog.json 1.18×, gsoc-2018.json 1.39×, canada.json 1.19×, mesh.json 1.10×, strings_escape_heavy.json 1.24×; records.json level at 1.02×) | 0.87× / 0.96× / 0.98× / 0.84× |
+| Portable build, serializing records.json / canada.json (mesh.json is ahead at 1.12×) | 0.92× / 0.89× |
 
 SIMD makes each input byte cheaper than in yyjson and each token (key, number, bracket) somewhat
 dearer. Documents whose strings average more than about 7 to 10 bytes come out ahead; documents
 made of tiny tokens do not. For compact documents of short tokens the tree builder switches to a
 single-pass parser that skips the SIMD stage; it hands the document to the staged parser when its
 slow-path cost grows, so other shapes are unaffected. Without SIMD it never hands over, since
-the staged parser is the slower one there, and it reads numbers and non-ASCII strings in 8-byte words, and skips short runs of indentation
-a byte at a time.
+the staged parser is the slower one there, reads numbers and non-ASCII strings in 8-byte words, and
+guesses the whitespace before each token from the nesting depth (a newline and a fixed number of spaces
+per level), checking the guess with a few word compares.
 
 x86-64 throughput is not reported: GitHub's runners are too noisy for paired measurements.
 
