@@ -1632,8 +1632,7 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
         return ok;
     };
     // Writes the string at tape index i; returns the index after it. (Decoded text may need escaping.)
-    auto put_string = [&](size_t i) HYPERJSON_LAMBDA_INLINE -> size_t {
-        const uint64_t w = ld(i);
+    auto put_string_w = [&](size_t i, uint64_t w) HYPERJSON_LAMBDA_INLINE -> size_t {   // w = the tape word at i, already loaded
         const uint8_t tg = tag_of(w);
         if (HYPERJSON_LIKELY(tg == T_STR && plain)) {
             *p++ = '"';
@@ -1646,6 +1645,7 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
         p = write_string(sv.data(), sv.size(), p, opt);
         return i + (wide_tag(tg) ? 2 : 1);
     };
+    auto put_string = [&](size_t i) HYPERJSON_LAMBDA_INLINE -> size_t { return put_string_w(i, ld(i)); };
     // Worst-case bytes for the string at tape index i.
     auto string_bound = [&](size_t i) HYPERJSON_LAMBDA_INLINE -> size_t {
         const uint64_t w = ld(i);
@@ -1735,7 +1735,7 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
             first = false;
             if (Pretty) put_newline(depth);
             if (obj) {
-                put_string(j);
+                put_string_w(j, kw);
                 *p++ = ':';
                 if (Pretty) *p++ = ' ';
             }
@@ -1783,6 +1783,50 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
                         p += 2;
                         j = cend + 1;
                         continue;
+                    }
+                    if constexpr (!Pretty && !Checked) {
+                        // A small array of strings, integers and literals (a "tags" list) is written right here, with no frame
+                        // pushed and popped; at the first element of any other kind the array is opened as usual from there.
+                        if (vt == T_ARR && plain) {
+                            size_t k = vi + 1;
+                            bool lead = true;   // no element written yet
+                            *p++ = '[';
+                            for (; k < cend; ++k) {
+                                const uint64_t ew = ld(k);
+                                const uint8_t et = tag_of(ew);
+                                if (et == T_STR) {
+                                    if (!lead) *p++ = ',';
+                                    *p++ = '"';
+                                    p = copy_bytes(p, base + (ew & kOffMask), static_cast<size_t>((ew >> 36) & 0xFFFFF));
+                                    *p++ = '"';
+                                } else if (et == T_INT) {
+                                    if (!lead) *p++ = ',';
+                                    p = write_i64(static_cast<int64_t>(ew << 8) >> 8, p);
+                                } else if (et == T_DOUBLE && shortest) {
+                                    double dv;
+                                    std::memcpy(&dv, &t[k + 1], 8);
+                                    if (HYPERJSON_UNLIKELY(!std::isfinite(dv))) break;
+                                    if (!lead) *p++ = ',';
+                                    p = write_double(dv, p);
+                                    ++k;   // a double takes two tape words
+                                } else {
+                                    break;
+                                }
+                                lead = false;
+                            }
+                            if (k == cend) {
+                                *p++ = ']';
+                                j = cend + 1;
+                                continue;
+                            }
+                            push_frame(end << 1 | static_cast<size_t>(obj));
+                            end = cend;
+                            j = k;
+                            obj = false;
+                            first = lead;
+                            ++depth;
+                            continue;
+                        }
                     }
                     push_frame(end << 1 | static_cast<size_t>(obj));
                     *p++ = vt == T_OBJ ? '{' : '[';

@@ -552,6 +552,52 @@ int main(int argc, char** argv) {
         assert(detail::spx::g_tried > detail::spx::g_taken);   // and it does hand over what it cannot read (invalid, deep, costly)
     });
 
+    RUN_TEST("13. compact writing of small arrays: leaf arrays and arrays that turn into containers midway write back exactly", {
+        // Generated canonical text (no spaces, shortest numbers, plain strings): writing the tree must give the text back. Arrays mix
+        // strings, integers, doubles and literals with objects, arrays, escaped strings and 64-bit integers at any position.
+        std::mt19937_64 rng(11);
+        std::function<std::string(int)> gen = [&](int depth) -> std::string {
+            const int kind = static_cast<int>(rng() % (depth > 3 ? 8 : 11));
+            switch (kind) {
+                case 0: return std::to_string(static_cast<int64_t>(rng() % 2000) - 1000);
+                case 1: return "\"" + std::string(rng() % 20, static_cast<char>('a' + rng() % 26)) + "\"";
+                case 2: { static const char* d[] = {"0.5", "2.25", "-3.125", "1234.5678", "0.001", "100.5"}; return d[rng() % 6]; }
+                case 3: return "true";
+                case 4: return "false";
+                case 5: return "null";
+                case 6: return rng() % 2 ? "9223372036854775807" : "\"tab\\there\"";
+                case 7: return rng() % 2 ? "-9223372036854775808" : "\"q\\\"x\"";
+                case 8: case 9: {
+                    std::string a = "[";
+                    const int n = static_cast<int>(rng() % 6);
+                    for (int i = 0; i < n; ++i) a += (i ? "," : "") + gen(depth + 1);
+                    return a + "]";
+                }
+                default: {
+                    std::string o = "{";
+                    const int n = static_cast<int>(rng() % 5);
+                    for (int i = 0; i < n; ++i) o += (i ? "," : "") + std::string("\"k") + std::to_string(i) + "\":" + gen(depth + 1);
+                    return o + "}";
+                }
+            }
+        };
+        size_t n = 0;
+        for (int i = 0; i < 30000; ++i) {
+            const std::string j = (i % 3 == 0 ? "[" : i % 3 == 1 ? "{\"r\":[" : "[[") + gen(0) + "," + gen(0) + "," + gen(0) + (i % 3 == 0 ? "]" : i % 3 == 1 ? "]}" : "]]");
+            Document d;
+            if (d.parse(j) != Error::Ok) continue;
+            ++n;
+            const std::string w = d.root().to_string();
+            if (w != j) { std::fprintf(stderr, "write differs:\n in  %s\n out %s\n", j.c_str(), w.c_str()); std::abort(); }
+            WriteOptions pretty;
+            pretty.indent = 2;
+            Document back;   // the indented text reads back to the same tree
+            assert(back.parse(d.root().to_string(pretty)) == Error::Ok && back.root().to_string() == j);
+        }
+        std::cout << "         (" << n << " documents)\n";
+        assert(n > 20000);
+    });
+
     std::cout << "\nALL " << g_passed << " TESTS PASSED!\n";
     return 0;
 }
