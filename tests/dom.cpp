@@ -4,6 +4,7 @@
  *   build: make test-dom
  */
 #undef NDEBUG  // the checks are asserts with side effects: keep them in release builds
+#define HYPERJSON_SPX_STATS  // counts the documents the single-pass builder takes (test 12)
 #include "hyperjson/hyperjson.hpp"
 #include "hyperjson/hyperjson_dom.hpp"
 #include "yyjson.h"
@@ -12,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -378,6 +380,119 @@ int main(int argc, char** argv) {
             Document back;
             assert(back.parse(d.root().to_string(pretty), o) == Error::Ok && back.root().to_string() == j);
         }
+    });
+
+    RUN_TEST("12. the single-pass tree builder gives the same trees and the same errors as the staged parser", {
+        // Options::single_pass = false never tries it, so each text is parsed both ways; the error must be
+        // the same, and a tree must write back the same three ways (compact, indented, original numbers).
+        size_t checked = 0, ok_docs = 0;
+        auto agree = [&](const std::string& j, size_t max_depth = 1024) {
+            Options a, b;
+            a.max_depth = b.max_depth = max_depth;
+            b.single_pass = false;
+            Document da, db;
+            const Error ea = da.parse(j, a), eb = db.parse(j, b);
+            if (ea != eb) { std::fprintf(stderr, "error differs: %s vs %s on %.200s\n", error_name(ea), error_name(eb), j.c_str()); std::abort(); }
+            ++checked;
+            if (ea != Error::Ok) return;
+            ++ok_docs;
+            WriteOptions pretty, orig, uni;
+            pretty.indent = 2;
+            orig.original_numbers = true;
+            uni.escape_unicode = true;
+            if (da.root().to_string() != db.root().to_string() || da.root().to_string(pretty) != db.root().to_string(pretty) ||
+                da.root().to_string(orig) != db.root().to_string(orig) || da.root().to_string(uni) != db.root().to_string(uni)) {
+                std::fprintf(stderr, "tree differs on %.200s\n", j.c_str());
+                std::abort();
+            }
+        };
+        // every corpus file, as is
+        for (const char* sub : {"", "/gen"}) {
+            std::error_code ec;
+            for (auto& e : std::filesystem::directory_iterator(datadir + sub, ec)) {
+                if (e.path().extension() != ".json") continue;
+                std::ifstream f(e.path(), std::ios::binary);
+                std::stringstream ss;
+                ss << f.rdbuf();
+                if (ss.str().size() <= (6u << 20)) agree(ss.str());
+            }
+        }
+        // generated documents: short tokens (where the builder stays on), then every kind of token that sends it elsewhere
+        uint64_t st = 0x9E3779B97F4A7C15ULL;
+        auto rnd = [&](size_t n) { st ^= st << 13; st ^= st >> 7; st ^= st << 17; return static_cast<size_t>(st % n); };
+        auto ws = [&](bool spaced) { static const char* w[] = {"", " ", "\n", "\t ", "\r\n  "}; return spaced && rnd(3) == 0 ? std::string(w[rnd(5)]) : std::string(); };
+        auto text = [&](size_t n, bool unicode, bool esc) {
+            std::string r = "\"";
+            for (size_t i = 0; i < n; ++i) {
+                const size_t k = rnd(40);
+                if (k == 0 && esc) r += "\\n"; else if (k == 1 && esc) r += "\\u00e9"; else if (k == 2 && esc) r += "\\\""; else if (k == 3 && esc) r += "\\ud83d\\ude00";
+                else if (k == 4 && unicode) r += "h\xc3\xa9"; else if (k == 5 && unicode) r += "\xe2\x82\xac"; else if (k == 6 && unicode) r += "\xf0\x9f\x98\x80";
+                else r += static_cast<char>('a' + rnd(26));
+            }
+            return r + "\"";
+        };
+        auto number = [&]() -> std::string {
+            switch (rnd(12)) {
+                case 0: return "0"; case 1: return "-0"; case 2: return std::to_string(rnd(10)); case 3: return std::to_string(rnd(100000));
+                case 4: return std::to_string(static_cast<long long>(rnd(1u << 30)) * (rnd(2) ? 1 : -1) * 1000);
+                case 5: return "1" + std::string(rnd(24), '7');                                  // up to beyond uint64
+                case 6: return "-" + std::to_string(rnd(1000)) + "." + std::to_string(rnd(100));
+                case 7: return std::to_string(rnd(8)) + "." + std::string(1 + rnd(20), static_cast<char>('0' + rnd(10)));
+                case 8: return std::to_string(1 + rnd(9)) + "e" + (rnd(2) ? "-" : "+") + std::to_string(rnd(330));
+                case 9: return "0.0" + std::to_string(rnd(100)) + "E3";
+                case 10: return "9223372036854775807"; default: return rnd(2) ? "-9223372036854775808" : "18446744073709551615";
+            }
+        };
+        std::function<std::string(int, bool, bool, bool)> value = [&](int depth, bool spaced, bool wide, bool escs) -> std::string {
+            const size_t k = rnd(depth > 5 ? 8 : 12);
+            switch (k) {
+                case 0: return "null"; case 1: return rnd(2) ? "true" : "false";
+                case 2: case 3: return number();
+                case 4: case 5: return text(rnd(wide ? 70 : 10), wide && rnd(3) == 0, escs);
+                case 6: return "[]"; case 7: return "{}";
+                default: {
+                    const bool obj = rnd(2);
+                    std::string j = obj ? "{" : "[";
+                    for (size_t i = 0, n = rnd(7); i < n; ++i) {
+                        if (i) j += ws(spaced) + "," + ws(spaced);
+                        if (obj) j += text(1 + rnd(wide ? 30 : 8), false, escs && rnd(8) == 0) + ws(spaced) + ":" + ws(spaced);
+                        j += value(depth + 1, spaced, wide, escs);
+                    }
+                    return j + (obj ? "}" : "]");
+                }
+            }
+        };
+        for (int it = 0; it < 60000; ++it) {
+            const bool spaced = rnd(4) == 0, wide = rnd(3) == 0, escs = rnd(5) == 0;
+            std::string j = (rnd(2) ? "[" : "{\"k\":") + value(0, spaced, wide, escs);
+            j += j[0] == '[' ? "]" : "}";
+            if (rnd(6) == 0) {   // corrupt it: flip, delete, insert, truncate
+                switch (rnd(4)) {
+                    case 0: j[rnd(j.size())] = "{}[]:,\"\\ 0a-.eE+tfn\x01\xff"[rnd(21)]; break;
+                    case 1: j.erase(rnd(j.size()), 1 + rnd(3)); break;
+                    case 2: j.insert(rnd(j.size() + 1), 1, "{}[]:,\"\\ 0-."[rnd(13)]); break;
+                    default: j.resize(rnd(j.size() + 1)); break;
+                }
+            }
+            agree(j);
+        }
+        // nesting against max_depth, at and around the limit
+        for (size_t depth : {size_t(1), size_t(2), size_t(3), size_t(63), size_t(64), size_t(65), size_t(500)}) {
+            std::string j;
+            for (size_t i = 0; i < depth; ++i) j += (i % 2 ? "{\"a\":" : "[");
+            j += "1";
+            for (size_t i = depth; i-- > 0;) j += (i % 2 ? "}" : "]");
+            for (size_t md : {size_t(1), size_t(2), depth - 1, depth, depth + 1, size_t(1024)}) agree(j, md);
+            agree(std::string(depth, '[') + std::string(depth, ']'), depth);
+            agree(std::string(depth, '[') + std::string(depth, ']'), depth - 1 > 0 ? depth - 1 : 1);
+        }
+        // a string that needs the two-word form, and keys / values with escapes
+        agree("[\"" + std::string((1u << 20) + 5, 'x') + "\",1]");
+        agree("{\"" + std::string(40, 'k') + "\\n\":\"v\\u00e9\",\"b\":[\"\\ud83d\\ude00\"]}");
+        std::cout << "         (" << checked << " documents, " << ok_docs << " valid, all identical; the single-pass builder took " << detail::spx::g_taken << " of " << detail::spx::g_tried << " it tried)\n";
+        assert(checked > 50000 && ok_docs > 20000);
+        assert(detail::spx::g_taken > 10000);   // the comparison is not vacuous: it really builds those trees
+        assert(detail::spx::g_tried > detail::spx::g_taken);   // and it does hand over what it cannot read (invalid, deep, costly)
     });
 
     std::cout << "\nALL " << g_passed << " TESTS PASSED!\n";

@@ -499,7 +499,7 @@ struct TapeBuilder {
     HYPERJSON_INLINE void on_null() { if (!ensure(1)) return; ++cnt; *w++ = detail::make_tag(detail::T_NULL, 0); }
 };
 
-// ===== Fix 1: Single-pass pointer-driven DOM parser (detail::sp) =====
+// Scanning helpers shared by the single-pass tape builder (detail::spx) and the struct reader (hyperjson_serde.hpp).
 namespace detail::sp {
 
 [[gnu::always_inline]]
@@ -512,6 +512,18 @@ inline const uint8_t* skip_ws_slow(const uint8_t* p, const uint8_t* end) noexcep
     if (p >= end || !is_ws(*p)) return p;
     ++p;
     if (p < end && *p > ' ') return p;
+#if HYPERJSON_HAS_NEON
+    while (p + 32 <= end) {   // long runs: 32 bytes a step while every byte is whitespace
+        const uint8x16_t a = vld1q_u8(p), b = vld1q_u8(p + 16);
+        auto is_ws16 = [](uint8x16_t v) {
+            return vorrq_u8(vorrq_u8(vceqq_u8(v, vdupq_n_u8(' ')), vceqq_u8(v, vdupq_n_u8('\n'))),
+                            vorrq_u8(vceqq_u8(v, vdupq_n_u8('\r')), vceqq_u8(v, vdupq_n_u8('\t'))));
+        };
+        if (vminvq_u8(vandq_u8(is_ws16(a), is_ws16(b))) != 0xFF) break;
+        p += 32;
+    }
+#endif
+    while (p + 8 <= end && (load_le64(p) == bytes_of(' ') || load_le64(p) == bytes_of('\n'))) p += 8;   // otherwise eight bytes a step
     while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) ++p;
     return p;
 }
@@ -726,472 +738,340 @@ inline const uint8_t* scan_string_slow(const uint8_t* p, const uint8_t* end, boo
     return nullptr;
 }
 
-// Scan a JSON string after the opening quote. Returns the position past the closing quote,
-// or nullptr on error. Sets sv to the raw bytes in the input buffer, and has_escape if any
-// backslash was seen.
+// The end of a number the parser accepted: the first of , } ] space \n \r \t (what ends_number allows;
+// no number character is one of them), found eight bytes at a time. The input is padded.
 [[gnu::always_inline]]
-inline const uint8_t* parse_string_view(
-    const uint8_t* p,       // right after opening '"'
-    const uint8_t* end,
-    std::string_view& sv,
-    bool& has_escape,
-    Error& err
-) noexcept {
-    const uint8_t* kend = scan_string_fast(p, end, has_escape, err);
-    if (!kend) return nullptr;
-    sv = std::string_view(reinterpret_cast<const char*>(p), static_cast<size_t>(kend - p));
-    return kend + 1;  // past closing quote
-}
-
-template <typename Sink>
-[[gnu::always_inline]]
-inline bool parse_number_in_container(const uint8_t*& cur, const uint8_t* end, Sink& sink) noexcept {
-    const uint8_t* start = cur;
-    uint8_t c = *cur;
-    if (c == '0') {
-        uint8_t next = cur[1];
-        if (static_cast<uint8_t>(next - '0') > 9 && next != '.' && (next | 0x20) != 'e') [[likely]] {
-            sink.emit_i64(0);
-            ++cur;
-            return true;
-        }
-        return sink.parse_number_full(start, end, cur);
+inline const uint8_t* number_end(const uint8_t* p) noexcept {
+#if HYPERJSON_HAS_NEON
+    for (;;) {   // sixteen bytes at a time
+        const uint8x16_t v = vld1q_u8(p);
+        const uint8x16_t stop = vorrq_u8(vorrq_u8(vcleq_u8(v, vdupq_n_u8(0x20)), vceqq_u8(v, vdupq_n_u8(','))),
+                                         vceqq_u8(vorrq_u8(v, vdupq_n_u8(0x20)), vdupq_n_u8('}')));   // ']' | 0x20 == '}'
+        const uint64_t m = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(stop), 4)), 0);
+        if (m) return p + (ctz64(m) >> 2);
+        p += 16;
     }
-    if (c != '-') {
-        uint64_t val = static_cast<uint64_t>(c - '0');
-        ++cur;
-        uint8_t d = static_cast<uint8_t>(*cur - '0');
-        if (d <= 9 && cur < end) {
-            const uint8_t* limit = start + 18;
-            do {
-                val = val * 10 + d;
-                ++cur;
-                if (cur >= end) break;
-                d = static_cast<uint8_t>(*cur - '0');
-            } while (d <= 9 && cur < limit);
-            if (cur == limit && d <= 9 && cur < end) [[unlikely]] {
-                return sink.parse_number_full(start, end, cur);
-            }
-        }
-        if (cur < end && (*cur == '.' || (*cur | 0x20) == 'e')) [[unlikely]] {
-            return sink.parse_number_full(start, end, cur);
-        }
-        sink.emit_i64(static_cast<int64_t>(val));
-        return true;
+#endif
+    for (;;) {
+        const uint64_t x = load_le64(p);
+        const uint64_t y = x ^ bytes_of(','), z = (x | bytes_of(0x20)) ^ bytes_of('}');  // ']' | 0x20 == '}'
+        const uint64_t lt21 = ~(((x & bytes_of(0x7F)) + bytes_of(0x5F)) | x);
+        const uint64_t zc = ~(((y & bytes_of(0x7F)) + bytes_of(0x7F)) | y);
+        const uint64_t zz = ~(((z & bytes_of(0x7F)) + bytes_of(0x7F)) | z);
+        const uint64_t m = (lt21 | zc | zz) & bytes_of(0x80);
+        if (m) return p + (ctz64(m) >> 3);
+        p += 8;
     }
-    ++cur;
-    if (cur >= end) return sink.parse_number_full(start, end, cur);
-    c = *cur;
-    if (static_cast<uint8_t>(c - '1') > 8) [[unlikely]] {
-        return sink.parse_number_full(start, end, cur);
-    }
-    uint64_t val = static_cast<uint64_t>(c - '0');
-    ++cur;
-    uint8_t d = static_cast<uint8_t>(*cur - '0');
-    if (d <= 9 && cur < end) {
-        const uint8_t* limit = start + 19;
-        do {
-            val = val * 10 + d;
-            ++cur;
-            if (cur >= end) break;
-            d = static_cast<uint8_t>(*cur - '0');
-        } while (d <= 9 && cur < limit);
-        if (cur == limit && d <= 9 && cur < end) [[unlikely]] {
-            return sink.parse_number_full(start, end, cur);
-        }
-    }
-    if (cur < end && (*cur == '.' || (*cur | 0x20) == 'e')) [[unlikely]] {
-        return sink.parse_number_full(start, end, cur);
-    }
-    sink.emit_i64(-static_cast<int64_t>(val));
-    return true;
-}
-
-struct TapeSink {
-    TapeBuilder<false>& b;
-    uint32_t open_sp = 0;
-    uint32_t max_seen_depth_ = 0;
-
-    explicit TapeSink(TapeBuilder<false>& builder) : b(builder) {}
-
-    uint64_t open_object() noexcept {
-        const uint64_t idx = static_cast<uint64_t>(b.w - b.t);
-        b.on_object_begin();
-        if (++open_sp > max_seen_depth_) max_seen_depth_ = open_sp;
-        return idx;
-    }
-
-    void close_object(uint64_t /*open_idx*/, uint32_t /*member_count*/) noexcept {
-        --open_sp;
-        b.on_object_end();
-    }
-
-    void emit_empty_object() noexcept {
-        close_object(open_object(), 0);
-    }
-
-    uint64_t open_array() noexcept {
-        const uint64_t idx = static_cast<uint64_t>(b.w - b.t);
-        b.on_array_begin();
-        if (++open_sp > max_seen_depth_) max_seen_depth_ = open_sp;
-        return idx;
-    }
-
-    void close_array(uint64_t /*open_idx*/, uint32_t /*elem_count*/) noexcept {
-        --open_sp;
-        b.on_array_end();
-    }
-
-    void emit_empty_array() noexcept {
-        close_array(open_array(), 0);
-    }
-
-    uint32_t max_seen_depth() const noexcept { return max_seen_depth_; }
-
-    void emit_key(std::string_view ptr, bool escaped) noexcept {
-        b.on_key(ptr, escaped);
-    }
-
-    void emit_string(std::string_view ptr, bool escaped) noexcept {
-        b.on_string(ptr, escaped);
-    }
-
-    void emit_i64(int64_t v) noexcept {
-        b.on_int64(v, nullptr);
-    }
-
-    void emit_bool(bool v) noexcept {
-        b.on_bool(v);
-    }
-
-    void emit_null() noexcept {
-        b.on_null();
-    }
-
-    bool parse_number_full(const uint8_t* start, const uint8_t* end, const uint8_t*& cur) noexcept {
-        Number n;
-        Error e = parse_number(reinterpret_cast<const char*>(start), n);
-        if (HYPERJSON_UNLIKELY(e != Error::Ok)) return false;
-        const uint8_t* p = start;
-        while (p < end && *p != ',' && *p != '}' && *p != ']' && *p > ' ') ++p;
-        cur = p;
-        if (n.kind == NumKind::Int64) {
-            b.on_int64(n.i, reinterpret_cast<const char*>(start));
-        } else if (n.kind == NumKind::UInt64) {
-            b.on_uint64(n.u, reinterpret_cast<const char*>(start));
-        } else {
-            b.on_double(n.d, reinterpret_cast<const char*>(start));
-        }
-        return true;
-    }
-
-    bool parse_root_scalar(const uint8_t*& cur, const uint8_t* end) noexcept {
-        Number n;
-        Error e = parse_number(reinterpret_cast<const char*>(cur), n);
-        if (HYPERJSON_UNLIKELY(e != Error::Ok)) return false;
-        while (cur < end && *cur != ',' && *cur != '}' && *cur != ']' && *cur > ' ') ++cur;
-        if (n.kind == NumKind::Int64) {
-            b.on_int64(n.i, reinterpret_cast<const char*>(cur));
-        } else if (n.kind == NumKind::UInt64) {
-            b.on_uint64(n.u, reinterpret_cast<const char*>(cur));
-        } else {
-            b.on_double(n.d, reinterpret_cast<const char*>(cur));
-        }
-        return true;
-    }
-};
-template <typename Sink>
-[[gnu::always_inline]]
-inline bool parse_dom_single_pass(
-    const uint8_t* buf,
-    size_t len,
-    uint32_t max_depth,
-    Sink& sink,
-    size_t& err_offset,
-    Error& last_error
-) noexcept {
-    const uint8_t* cur = buf;
-    const uint8_t* const end = buf + len;
-    auto fail = [&](Error e, const uint8_t* at) noexcept -> bool {
-        err_offset = (at >= buf && at <= end) ? static_cast<size_t>(at - buf) : len;
-        last_error = e;
-        return false;
-    };
-    if (len == 0) return fail(Error::UnexpectedEnd, buf);
-    if (*cur <= ' ') cur = skip_ws_slow(cur, end);
-    if (cur >= end) return fail(Error::UnexpectedEnd, cur);
-
-    struct Frame { uint64_t open_and_kind; uint32_t count; };
-    Frame inline_stack[256];
-    Frame* stack = inline_stack;
-    std::unique_ptr<Frame[]> heap_stack;
-    if (max_depth > 256) [[unlikely]] {
-        heap_stack = std::make_unique<Frame[]>(max_depth);
-        stack = heap_stack.get();
-    }
-    uint32_t depth = 0;
-    uint64_t cur_open = 0;
-    uint32_t cur_count = 0;
-
-    if (*cur == '{') {
-        ++cur;
-        if (cur >= end) return fail(Error::UnexpectedEnd, cur);
-        if (*cur <= ' ') cur = skip_ws_slow(cur, end);
-        if (*cur == '}') {
-            if (max_depth == 0) return fail(Error::NestingTooDeep, cur);
-            ++cur;
-            sink.emit_empty_object();
-            goto root_done;
-        }
-        if (max_depth == 0) return fail(Error::NestingTooDeep, cur);
-        cur_open = sink.open_object();
-        cur_count = 0;
-        goto obj_key;
-    }
-    if (*cur == '[') {
-        ++cur;
-        if (cur >= end) return fail(Error::UnexpectedEnd, cur);
-        if (*cur <= ' ') cur = skip_ws_slow(cur, end);
-        if (*cur == ']') {
-            if (max_depth == 0) return fail(Error::NestingTooDeep, cur);
-            ++cur;
-            sink.emit_empty_array();
-            goto root_done;
-        }
-        if (max_depth == 0) return fail(Error::NestingTooDeep, cur);
-        cur_open = sink.open_array();
-        cur_count = 0;
-        goto arr_val;
-    }
-
-    if (!sink.parse_root_scalar(cur, end)) return fail(last_error, cur);
-    goto root_done;
-
-obj_key:
-    if (*cur <= ' ') cur = skip_ws_slow(cur, end);
-    if (*cur != '"') [[unlikely]] return fail(Error::InvalidSyntax, cur);
-    {
-        bool esc = false;
-        const uint8_t* kstart = cur + 1;
-        const uint8_t* kend = scan_string_fast(kstart, end, esc, last_error);
-        if (!kend) [[unlikely]] {
-            err_offset = static_cast<size_t>(kstart - buf);
-            return false;
-        }
-        sink.emit_key(std::string_view(reinterpret_cast<const char*>(kstart), static_cast<size_t>(kend - kstart)), esc);
-        cur = kend + 1;
-    }
-    if (*cur != ':') [[unlikely]] {
-        cur = skip_ws_slow(cur, end);
-        if (cur >= end || *cur != ':') [[unlikely]] return fail(Error::InvalidSyntax, cur);
-    }
-    ++cur;
-    if (*cur <= ' ') cur = skip_ws_slow(cur, end);
-    {
-        uint8_t c = *cur;
-        if (c == '"') {
-            bool esc = false;
-            const uint8_t* sstart = cur + 1;
-            const uint8_t* send = scan_string_fast(sstart, end, esc, last_error);
-            if (!send) {
-                err_offset = static_cast<size_t>(sstart - buf);
-                return false;
-            }
-            sink.emit_string(std::string_view(reinterpret_cast<const char*>(sstart), static_cast<size_t>(send - sstart)), esc);
-            cur = send + 1;
-            ++cur_count;
-            goto obj_after_val;
-        }
-        if (static_cast<uint8_t>(c - '0') <= 9 || c == '-') {
-            if (!parse_number_in_container(cur, end, sink)) [[unlikely]] return fail(last_error, cur);
-            ++cur_count;
-            goto obj_after_val;
-        }
-        if (c == '{') {
-            ++cur;
-            if (*cur <= ' ') cur = skip_ws_slow(cur, end);
-            if (*cur == '}') {
-                if (depth + 1 >= max_depth) [[unlikely]] return fail(Error::NestingTooDeep, cur);
-                ++cur;
-                sink.emit_empty_object();
-                ++cur_count;
-                goto obj_after_val;
-            }
-            if (depth + 1 >= max_depth) [[unlikely]] return fail(Error::NestingTooDeep, cur);
-            stack[depth++] = Frame{ (cur_open << 1) | 1ULL, cur_count + 1 };
-            cur_open = sink.open_object();
-            cur_count = 0;
-            goto obj_key;
-        }
-        if (c == '[') {
-            ++cur;
-            if (*cur <= ' ') cur = skip_ws_slow(cur, end);
-            if (*cur == ']') {
-                if (depth + 1 >= max_depth) [[unlikely]] return fail(Error::NestingTooDeep, cur);
-                ++cur;
-                sink.emit_empty_array();
-                ++cur_count;
-                goto obj_after_val;
-            }
-            if (depth + 1 >= max_depth) [[unlikely]] return fail(Error::NestingTooDeep, cur);
-            stack[depth++] = Frame{ (cur_open << 1) | 1ULL, cur_count + 1 };
-            cur_open = sink.open_array();
-            cur_count = 0;
-            goto arr_val;
-        }
-        if (c == 't') {
-            uint32_t w; std::memcpy(&w, cur, 4);
-            if (w != kTrueU32) [[unlikely]] return fail(Error::InvalidSyntax, cur);
-            cur += 4; sink.emit_bool(true); ++cur_count; goto obj_after_val;
-        }
-        if (c == 'f') {
-            uint32_t w; std::memcpy(&w, cur + 1, 4);
-            if (w != kAlseU32) [[unlikely]] return fail(Error::InvalidSyntax, cur);
-            cur += 5; sink.emit_bool(false); ++cur_count; goto obj_after_val;
-        }
-        if (c == 'n') {
-            uint32_t w; std::memcpy(&w, cur, 4);
-            if (w != kNullU32) [[unlikely]] return fail(Error::InvalidSyntax, cur);
-            cur += 4; sink.emit_null(); ++cur_count; goto obj_after_val;
-        }
-        return fail(Error::InvalidSyntax, cur);
-    }
-
-obj_after_val:
-    if (*cur == ',') { ++cur; goto obj_key; }
-    if (*cur == '}') {
-        ++cur;
-        if (cur > end) [[unlikely]] return fail(Error::InvalidSyntax, end);
-        sink.close_object(cur_open, cur_count);
-        if (depth == 0) goto root_done;
-        Frame f = stack[--depth];
-        cur_open = f.open_and_kind >> 1;
-        cur_count = f.count;
-        if (f.open_and_kind & 1ULL) goto obj_after_val;
-        goto arr_after_val;
-    }
-    cur = skip_ws_slow(cur, end);
-    if (cur >= end) [[unlikely]] return fail(Error::InvalidSyntax, end);
-    if (*cur == ',') { ++cur; goto obj_key; }
-    if (*cur == '}') {
-        ++cur;
-        sink.close_object(cur_open, cur_count);
-        if (depth == 0) goto root_done;
-        Frame f = stack[--depth];
-        cur_open = f.open_and_kind >> 1;
-        cur_count = f.count;
-        if (f.open_and_kind & 1ULL) goto obj_after_val;
-        goto arr_after_val;
-    }
-    return fail(Error::InvalidSyntax, cur);
-
-arr_val:
-    if (*cur <= ' ') cur = skip_ws_slow(cur, end);
-    {
-        uint8_t c = *cur;
-        if (c == '{') {
-            ++cur;
-            if (*cur <= ' ') cur = skip_ws_slow(cur, end);
-            if (*cur == '}') {
-                if (depth + 1 >= max_depth) [[unlikely]] return fail(Error::NestingTooDeep, cur);
-                ++cur;
-                sink.emit_empty_object();
-                ++cur_count;
-                goto arr_after_val;
-            }
-            if (depth + 1 >= max_depth) [[unlikely]] return fail(Error::NestingTooDeep, cur);
-            stack[depth++] = Frame{ (cur_open << 1), cur_count + 1 };
-            cur_open = sink.open_object();
-            cur_count = 0;
-            goto obj_key;
-        }
-        if (static_cast<uint8_t>(c - '0') <= 9 || c == '-') {
-            if (!parse_number_in_container(cur, end, sink)) [[unlikely]] return fail(last_error, cur);
-            ++cur_count;
-            goto arr_after_val;
-        }
-        if (c == '"') {
-            bool esc = false;
-            const uint8_t* sstart = cur + 1;
-            const uint8_t* send = scan_string_fast(sstart, end, esc, last_error);
-            if (!send) {
-                err_offset = static_cast<size_t>(sstart - buf);
-                return false;
-            }
-            sink.emit_string(std::string_view(reinterpret_cast<const char*>(sstart), static_cast<size_t>(send - sstart)), esc);
-            cur = send + 1;
-            ++cur_count;
-            goto arr_after_val;
-        }
-        if (c == '[') {
-            ++cur;
-            if (*cur <= ' ') cur = skip_ws_slow(cur, end);
-            if (*cur == ']') {
-                if (depth + 1 >= max_depth) [[unlikely]] return fail(Error::NestingTooDeep, cur);
-                ++cur;
-                sink.emit_empty_array();
-                ++cur_count;
-                goto arr_after_val;
-            }
-            if (depth + 1 >= max_depth) [[unlikely]] return fail(Error::NestingTooDeep, cur);
-            stack[depth++] = Frame{ (cur_open << 1), cur_count + 1 };
-            cur_open = sink.open_array();
-            cur_count = 0;
-            goto arr_val;
-        }
-        if (c == 't') {
-            uint32_t w; std::memcpy(&w, cur, 4);
-            if (w != kTrueU32) [[unlikely]] return fail(Error::InvalidSyntax, cur);
-            cur += 4; sink.emit_bool(true); ++cur_count; goto arr_after_val;
-        }
-        if (c == 'f') {
-            uint32_t w; std::memcpy(&w, cur + 1, 4);
-            if (w != kAlseU32) [[unlikely]] return fail(Error::InvalidSyntax, cur);
-            cur += 5; sink.emit_bool(false); ++cur_count; goto arr_after_val;
-        }
-        if (c == 'n') {
-            uint32_t w; std::memcpy(&w, cur, 4);
-            if (w != kNullU32) [[unlikely]] return fail(Error::InvalidSyntax, cur);
-            cur += 4; sink.emit_null(); ++cur_count; goto arr_after_val;
-        }
-        return fail(Error::InvalidSyntax, cur);
-    }
-
-arr_after_val:
-    if (*cur == ',') { ++cur; goto arr_val; }
-    if (*cur == ']') {
-        ++cur;
-        if (cur > end) [[unlikely]] return fail(Error::InvalidSyntax, end);
-        sink.close_array(cur_open, cur_count);
-        if (depth == 0) goto root_done;
-        Frame f = stack[--depth];
-        cur_open = f.open_and_kind >> 1;
-        cur_count = f.count;
-        if (f.open_and_kind & 1ULL) goto obj_after_val;
-        goto arr_after_val;
-    }
-    cur = skip_ws_slow(cur, end);
-    if (cur >= end) [[unlikely]] return fail(Error::InvalidSyntax, end);
-    if (*cur == ',') { ++cur; goto arr_val; }
-    if (*cur == ']') {
-        ++cur;
-        sink.close_array(cur_open, cur_count);
-        if (depth == 0) goto root_done;
-        Frame f = stack[--depth];
-        cur_open = f.open_and_kind >> 1;
-        cur_count = f.count;
-        if (f.open_and_kind & 1ULL) goto obj_after_val;
-        goto arr_after_val;
-    }
-    return fail(Error::InvalidSyntax, cur);
-
-root_done:
-    if (cur < end && *cur <= ' ') cur = skip_ws_slow(cur, end);
-    if (cur != end) [[unlikely]] return fail(Error::InvalidSyntax, cur);
-    return true;
 }
 
 } // namespace hyperjson::detail::sp
+
+// ---------------------------------------------------------------------------------------
+// Single-pass tape builder (detail::spx): reads the text once with a cursor, no Stage 1. The cursor,
+// the tape pointer, the child count and the kind of the open container stay in registers, and
+// the tape is the one TapeBuilder writes. It is only used on strict input whose root is an
+// object or array; on any failure the caller runs the staged parser, which owns the error codes.
+// Strings are read a byte at a time at first, which the branch predictor follows when strings repeat
+// in length (keys, short values); after a long string the next one is scanned by vector at once.
+// The parser keeps a running cost of its slow paths (non-ASCII or escaped strings, long numbers,
+// whitespace runs). When that is large next to the bytes read, it gives up and returns false, and the
+// staged parser (which validates UTF-8 and finds tokens with SIMD) takes the document: a document
+// that stays on the fast paths never pays for the check.
+// ---------------------------------------------------------------------------------------
+namespace detail::spx {
+
+#ifdef HYPERJSON_SPX_STATS   // tests: how often the builder takes a document, and how often it hands it over
+inline thread_local size_t g_tried = 0, g_taken = 0;
+#endif
+
+// Bytes that end the plain run of a string: '"', '\\', control bytes and anything >= 0x80 (UTF-8 is checked out of line).
+inline constexpr struct StrStopTable {
+    bool v[256] = {};
+    constexpr StrStopTable() { for (int i = 0; i < 256; ++i) v[i] = i < 0x20 || i >= 0x80 || i == '"' || i == '\\'; }
+} kStrStop{};
+
+struct Frame {
+    uint64_t* start;   // the container's start word
+    uint64_t ck;       // the parent's child count (shifted left once) and kind (low bit: 1 = object)
+};
+
+[[gnu::noinline]]
+inline bool parse(TapeBuilder<false>& b, const uint8_t* const buf, const size_t len, const size_t max_depth, const uint8_t* const begin) noexcept {
+    const uint8_t* cur = begin;   // the first byte that is not whitespace
+    const uint8_t* const end = buf + len;
+    uint64_t* const t = b.t;
+    uint64_t* w = b.w;
+    uint64_t cnt = 0;                        // children of the open container (keys and values)
+    bool in_obj = false;
+    Frame* const st = reinterpret_cast<Frame*>(b.st);
+    static_assert(sizeof(Frame) == sizeof(TapeBuilder<false>::Frame), "frames share the builder's stack memory");
+    Frame* sp = st;
+    Frame* hi = st;
+    const size_t room = static_cast<size_t>(b.st_end - b.st);
+    Frame* const limit = st + (max_depth < room ? max_depth : room);
+    bool esc = false;
+    Error err = Error::Ok;
+    uint8_t c;
+    const uint8_t* k;
+    const uint8_t* start;
+    bool long_key = false, long_val = false;   // was the last key / value string 16 bytes or more?
+    size_t debt = 0;                           // slow-path work so far, in bytes of text it would take the staged parser
+    // false: too much of the work is slow, hand the document to the staged parser
+    auto slow = [&](size_t cost) HYPERJSON_LAMBDA_INLINE -> bool {
+        debt += cost;
+        const size_t seen = static_cast<size_t>(cur - buf);
+        return !(seen >= 1024 && debt * 3 > seen);
+    };
+
+    // A string body starting at s (after the opening quote): the closing quote, or nullptr.
+    auto scan_str = [&](const uint8_t* s, bool& is_long) HYPERJSON_LAMBDA_INLINE -> const uint8_t* {
+        esc = false;
+        const uint8_t* const s0 = s;
+        if (!is_long) {
+            for (const uint8_t* const lim = s + 16; s < lim; ++s) {
+                const uint8_t x = *s;
+                if (kStrStop.v[x]) {
+                    if (HYPERJSON_LIKELY(x == '"')) return s < end ? s : nullptr;
+                    const uint8_t* const r = sp::scan_string_slow(s, end, esc, err);
+                    if (r && !slow(8 * static_cast<size_t>(r - s0))) return nullptr;
+                    return r;
+                }
+            }
+        }
+        const uint8_t* const r = sp::scan_string_fast(s, end, esc, err);
+        is_long = r == nullptr || r - s0 >= 16;
+        if (is_long && r && r - s0 < 4096 && !slow(static_cast<size_t>(r - s0))) return nullptr;   // medium strings: the staged parser finds their ends in parallel
+        return r;
+    };
+    auto put_plain = [&](const uint8_t* s, size_t n) HYPERJSON_LAMBDA_INLINE {
+        const uint64_t off = static_cast<uint64_t>(s - buf);
+        ++cnt;
+        if (HYPERJSON_LIKELY(n < detail::kLongString)) {
+            *w++ = detail::make_tag(detail::T_STR, (static_cast<uint64_t>(n) << 36) | off);
+        } else {
+            *w++ = detail::make_tag(detail::T_STRL, off);
+            *w++ = n;
+        }
+    };
+    auto put_int = [&](int64_t v) HYPERJSON_LAMBDA_INLINE {
+        ++cnt;
+        if (HYPERJSON_LIKELY(static_cast<uint64_t>(v) + (1ULL << 55) < (1ULL << 56))) {
+            *w++ = detail::make_tag(detail::T_INT, static_cast<uint64_t>(v) & detail::kPayloadMask);
+        } else {
+            *w++ = detail::make_tag(detail::T_INT64, 0);
+            *w++ = static_cast<uint64_t>(v);
+        }
+    };
+    auto open = [&](uint8_t type, bool obj) HYPERJSON_LAMBDA_INLINE -> bool {
+        if (HYPERJSON_UNLIKELY(sp >= limit)) return false;
+        ++cnt;
+        sp->start = w;
+        sp->ck = (cnt << 1) | static_cast<uint64_t>(in_obj);
+        ++sp;
+        hi = sp > hi ? sp : hi;
+        cnt = 0;
+        in_obj = obj;
+        *w++ = detail::make_tag(type, 0);
+        return true;
+    };
+    auto put_empty = [&](uint8_t type, uint8_t end_type) HYPERJSON_LAMBDA_INLINE -> bool {
+        if (HYPERJSON_UNLIKELY(sp >= limit)) return false;
+        ++cnt;
+        *w = detail::make_tag(type, static_cast<uint64_t>(w - t) + 1);
+        ++w;
+        *w++ = detail::make_tag(end_type, 0);
+        return true;
+    };
+    // The rare string with escapes goes through the builder (decoded or lazy), which keeps the tape rules in one place.
+    auto put_escaped = [&](const uint8_t* s, size_t n, bool key) -> bool {
+        b.w = w;
+        b.cnt = cnt;
+        const std::string_view sv(reinterpret_cast<const char*>(s), n);
+        if (key) b.on_key(sv, true); else b.on_string(sv, true);
+        w = b.w;
+        cnt = b.cnt;
+        return b.err == Error::Ok;
+    };
+    auto skip_ws = [&]() HYPERJSON_LAMBDA_INLINE -> bool {
+        if (HYPERJSON_UNLIKELY(*cur <= ' ')) {
+            const uint8_t* const before = cur;
+            cur = sp::skip_ws_slow(cur, end);
+            return cur >= end || slow(16 + 6 * static_cast<size_t>(cur - before));   // (the end of the text is not whitespace to be paid for)
+        }
+        return true;
+    };
+
+    if (HYPERJSON_UNLIKELY(cur >= end || (*cur != '{' && *cur != '['))) return false;
+
+value:   // cur at the first byte of a value
+    c = *cur;
+    if (c == '"') {
+        k = scan_str(cur + 1, long_val);
+        if (HYPERJSON_UNLIKELY(!k)) return false;
+        if (HYPERJSON_LIKELY(!esc)) put_plain(cur + 1, static_cast<size_t>(k - (cur + 1)));
+        else if (!put_escaped(cur + 1, static_cast<size_t>(k - (cur + 1)), false)) return false;
+        cur = k + 1;
+        goto after_value;
+    }
+    if (static_cast<uint8_t>(c - '0') <= 9 || c == '-') {
+        // Short numbers are read a byte at a time: the loop exits are predicted, so the next token's
+        // address does not wait on loaded data. Anything long or unusual goes to the strict parser.
+        start = cur;
+        const bool neg = c == '-';
+        cur += neg;
+        const uint8_t d0 = static_cast<uint8_t>(*cur - '0');
+        if (HYPERJSON_UNLIKELY(d0 > 9)) goto number_full;
+        uint64_t val = d0;
+        ++cur;
+        uint8_t d = static_cast<uint8_t>(*cur - '0');
+        if (d0 == 0) {
+            if (HYPERJSON_UNLIKELY(d <= 9)) goto number_full;   // a leading zero: the strict parser rejects it
+        } else if (d <= 9) {
+            const uint8_t* const lim = cur + 6;                 // up to 7 integer digits
+            do { val = val * 10 + d; ++cur; d = static_cast<uint8_t>(*cur - '0'); } while (d <= 9 && cur < lim);
+            if (d <= 9) goto number_full;
+        }
+        if (*cur != '.') {
+            if (HYPERJSON_UNLIKELY((*cur | 0x20) == 'e' || (neg && val == 0))) goto number_full;   // an exponent; "-0" is a double
+            put_int(neg ? -static_cast<int64_t>(val) : static_cast<int64_t>(val));
+            goto after_value;
+        }
+#if !defined(FLT_EVAL_METHOD) || FLT_EVAL_METHOD == 0
+        {   // int.frac with at most 7 digits each: all digits as one integer below 10^14, one exact division (Clinger)
+            ++cur;
+            const uint8_t* const fs = cur;
+            d = static_cast<uint8_t>(*cur - '0');
+            if (HYPERJSON_UNLIKELY(d > 9)) goto number_full;
+            uint64_t fr = 0;
+            const uint8_t* const flim = fs + 7;
+            do { fr = fr * 10 + d; ++cur; d = static_cast<uint8_t>(*cur - '0'); } while (d <= 9 && cur < flim);
+            if (HYPERJSON_UNLIKELY(d <= 9 || (*cur | 0x20) == 'e')) goto number_full;
+            const unsigned nf = static_cast<unsigned>(cur - fs);
+            const double v = clinger(val * POW10_U64[nf] + fr, nf, neg);
+            ++cnt;
+            *w++ = detail::make_tag(detail::T_DOUBLE, static_cast<uint64_t>(start - buf) & detail::kOffMask);
+            std::memcpy(w++, &v, 8);
+            goto after_value;
+        }
+#endif
+        goto number_full;
+    }
+    if (c == '{') {
+        ++cur;
+        if (HYPERJSON_UNLIKELY(!skip_ws())) return false;
+        if (*cur == '}') {
+            if (!put_empty(detail::T_OBJ, detail::T_OBJ_END)) return false;
+            ++cur;
+            goto after_value;
+        }
+        if (!open(detail::T_OBJ, true)) return false;
+        goto obj_key;
+    }
+    if (c == '[') {
+        ++cur;
+        if (HYPERJSON_UNLIKELY(!skip_ws())) return false;
+        if (*cur == ']') {
+            if (!put_empty(detail::T_ARR, detail::T_ARR_END)) return false;
+            ++cur;
+            goto after_value;
+        }
+        if (!open(detail::T_ARR, false)) return false;
+        goto value;
+    }
+    if (c == 't') {
+        uint32_t x;
+        std::memcpy(&x, cur, 4);
+        if (x != sp::kTrueU32) return false;
+        cur += 4;
+        ++cnt;
+        *w++ = detail::make_tag(detail::T_TRUE, 0);
+        goto after_value;
+    }
+    if (c == 'f') {
+        uint32_t x;
+        std::memcpy(&x, cur + 1, 4);
+        if (x != sp::kAlseU32) return false;
+        cur += 5;
+        ++cnt;
+        *w++ = detail::make_tag(detail::T_FALSE, 0);
+        goto after_value;
+    }
+    if (c == 'n') {
+        uint32_t x;
+        std::memcpy(&x, cur, 4);
+        if (x != sp::kNullU32) return false;
+        cur += 4;
+        ++cnt;
+        *w++ = detail::make_tag(detail::T_NULL, 0);
+        goto after_value;
+    }
+    return false;
+
+number_full: {   // anything but a short integer: the strict number grammar, then where the token ends
+    if (HYPERJSON_UNLIKELY(!slow(15))) return false;
+    Number n;
+    if (HYPERJSON_UNLIKELY(parse_number(reinterpret_cast<const char*>(start), n) != Error::Ok)) return false;
+    cur = sp::number_end(start);
+    if (n.kind == NumKind::Int64) {
+        put_int(n.i);
+    } else if (n.kind == NumKind::UInt64) {
+        ++cnt;
+        *w++ = detail::make_tag(detail::T_UINT64, 0);
+        *w++ = n.u;
+    } else {
+        ++cnt;
+        *w++ = detail::make_tag(detail::T_DOUBLE, static_cast<uint64_t>(start - buf) & detail::kOffMask);   // where the text started, for original_numbers
+        std::memcpy(w++, &n.d, 8);
+    }
+    goto after_value;
+}
+
+obj_key:
+    if (HYPERJSON_UNLIKELY(!skip_ws())) return false;
+    if (HYPERJSON_UNLIKELY(*cur != '"')) return false;
+    k = scan_str(cur + 1, long_key);
+    if (HYPERJSON_UNLIKELY(!k)) return false;
+    if (HYPERJSON_LIKELY(!esc)) put_plain(cur + 1, static_cast<size_t>(k - (cur + 1)));
+    else if (!put_escaped(cur + 1, static_cast<size_t>(k - (cur + 1)), true)) return false;
+    cur = k + 1;
+    if (HYPERJSON_UNLIKELY(*cur != ':')) {
+        cur = sp::skip_ws_slow(cur, end);
+        if (cur >= end || *cur != ':') return false;
+    }
+    ++cur;
+    if (HYPERJSON_UNLIKELY(!skip_ws())) return false;
+    goto value;
+
+after_value:
+    if (sp == st) goto done;
+    if (HYPERJSON_UNLIKELY(!skip_ws())) return false;
+    c = *cur;
+    if (c == ',') {
+        ++cur;
+        if (in_obj) goto obj_key;
+        if (HYPERJSON_UNLIKELY(!skip_ws())) return false;
+        goto value;
+    }
+    if (c == (in_obj ? '}' : ']')) {
+        ++cur;
+        const Frame f = *--sp;
+        *f.start |= static_cast<uint64_t>(w - t);
+        *w++ = detail::make_tag(in_obj ? detail::T_OBJ_END : detail::T_ARR_END, in_obj ? cnt >> 1 : cnt);
+        cnt = f.ck >> 1;
+        in_obj = (f.ck & 1) != 0;
+        goto after_value;
+    }
+    return false;
+
+done:
+    cur = sp::skip_ws_slow(cur, end);
+    if (cur != end) return false;
+    b.w = w;
+    b.hi = reinterpret_cast<TapeBuilder<false>::Frame*>(hi);
+    return true;
+}
+
+} // namespace detail::spx
 template <bool Checked>
 inline Error Document::build_tape(const char* data, size_t len, const Options& opt) {
     TapeBuilder<Checked> b(*this, data, len, opt.max_depth);
@@ -1222,38 +1102,36 @@ inline Error Document::build(const char* data, size_t len, const Options& opt) {
     input_len_ = len;
     constexpr size_t kUncheckedMax = HYPERJSON_DOM_UNCHECKED_MAX;  // beyond this the tape grows as it is written
 
-    // Single-pass pointer-driven DOM parser for strict mode (no lenient options): reads the bytes once
-    // with a cursor and writes the tape directly, with no Stage 1 masks. Off by default: measured against
-    // the staged parser it is about 2x slower on NEON (parse:canada/citm/twitter 0.5x) and mixed without
-    // SIMD (-DHYPERJSON_FORCE_SCALAR: faster on 6 of 10 corpora, slower on canada/citm/mesh).
-    // A root scalar - null, true, a string, a number - always takes the general path below.
-#if defined(HYPERJSON_SINGLE_PASS_DOM)
-    const char* first = data;
-    while (first < data + len && (*first == ' ' || *first == '\n' || *first == '\r' || *first == '\t')) ++first;
-    if (!opt.allow_comments && !opt.allow_trailing_commas && !opt.allow_nan_inf &&
-        !opt.allow_invalid_unicode && opt.validate_utf8 && len <= kUncheckedMax &&
-        first < data + len && (*first == '{' || *first == '[')) {
-        TapeBuilder<false> b(*this, data, len, opt.max_depth);
-        if (b.err != Error::Ok) return b.err;
-        detail::sp::TapeSink sink(b);
-        size_t err_offset = 0;
-        Error err = Error::Ok;
-        // A failure falls through to the general path below, which owns the error codes
-        // (the order in which it reports several problems is part of the contract).
-        if (detail::sp::parse_dom_single_pass(
-                reinterpret_cast<const uint8_t*>(data), len, opt.max_depth, sink,
-                err_offset, err) && b.ensure(1)) {
-            *b.w++ = detail::make_tag(detail::T_ROOT_END, 0);
-            b.t[0] |= static_cast<uint64_t>(b.w - b.t) - 1;
-            tape_ = b.t;
-            tape_n_ = static_cast<size_t>(b.w - b.t);
-            depth_ = sink.max_seen_depth();
-            b.t = nullptr;
-            if (has_lazy_) lazy_ = std::make_unique<Lazy>();
-            arena_.append(32, '\0');
-            return Error::Ok;
+    // The single-pass builder (detail::spx) first, for documents it can read faster than the staged
+    // parser: strict input whose root is an object or array. It gives up (and the staged parser below
+    // reads the document, and owns every error code) when it fails or finds the document costly.
+#if !defined(HYPERJSON_NO_SINGLE_PASS)
+    if (opt.single_pass && !opt.allow_comments && !opt.allow_trailing_commas && !opt.allow_nan_inf &&
+        !opt.allow_invalid_unicode && opt.validate_utf8 && len <= kUncheckedMax) {
+        const uint8_t* const first = detail::sp::skip_ws_slow(reinterpret_cast<const uint8_t*>(data), reinterpret_cast<const uint8_t*>(data) + len);
+        if (first < reinterpret_cast<const uint8_t*>(data) + len && (*first == '{' || *first == '[')) {
+            TapeBuilder<false> b(*this, data, len, opt.max_depth);
+            if (b.err != Error::Ok) return b.err;
+#ifdef HYPERJSON_SPX_STATS
+            ++detail::spx::g_tried;
+#endif
+            if (detail::spx::parse(b, reinterpret_cast<const uint8_t*>(data), len, opt.max_depth, first) && b.ensure(1)) {
+#ifdef HYPERJSON_SPX_STATS
+                ++detail::spx::g_taken;
+#endif
+                *b.w++ = detail::make_tag(detail::T_ROOT_END, 0);
+                b.t[0] |= static_cast<uint64_t>(b.w - b.t) - 1;
+                tape_ = b.t;
+                tape_n_ = static_cast<size_t>(b.w - b.t);
+                depth_ = static_cast<size_t>(b.hi - b.st);
+                b.t = nullptr;
+                if (has_lazy_) lazy_ = std::make_unique<Lazy>();
+                arena_.append(32, '\0');
+                return Error::Ok;
+            }
+            arena_.clear();   // whatever the attempt decoded
+            has_lazy_ = false;
         }
-        arena_.clear();   // whatever the attempt decoded
     }
 #endif
 

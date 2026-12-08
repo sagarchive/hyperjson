@@ -166,37 +166,38 @@ its ratio, and the limits of the comparison are in [docs/benchmarks.md](docs/ben
 | Parse and walk one 110-byte message | 106 ns | 127 ns | **68 ns** | 1.56× |
 | NDJSON, 1.2M documents, 10 cores | 4.86 | 2.35 | **23.09** | 4.7× |
 | Read, 4 pointer edits, write, twitter.json (trusted input) | n/a | 2.20 | **5.23** | 2.4× |
-| Build a tree, gsoc-2018.json | 5.55 | 5.40 | **7.93** | 1.43× |
-| Build a tree, github_events.json | 4.98 | 5.33 | **6.25** | 1.17× |
-| Build a tree, strings_escape_heavy.json | 0.59 | 0.31 | **1.15** | 1.95× |
-| Serialize a tree, gsoc-2018.json | 1.06 | 6.95 | **14.24** | 2.05× |
-| Serialize a tree, update-center.json | 1.66 | 7.47 | **9.67** | 1.29× |
-| Serialize a tree, twitter.json | 2.15 | 9.52 | **11.77** | 1.24× |
-| Serialize a tree, mesh.json | 0.51 | 2.23 | **2.47** | 1.11× |
-| Struct mapping, 10 MB of records (`from_json` against a yyjson read plus a hand-written copy; 1.23× in the portable build) | n/a | 2.52 | **2.74** | 1.09× |
+| Build a tree, gsoc-2018.json | 5.55 | 5.33 | **7.71** | 1.39× |
+| Build a tree, github_events.json | 4.98 | 5.23 | **5.97** | 1.14× |
+| Build a tree, strings_escape_heavy.json | 0.59 | 0.31 | **1.09** | 1.85× |
+| Serialize a tree, gsoc-2018.json | 1.06 | 6.82 | **13.80** | 2.02× |
+| Serialize a tree, update-center.json | 1.66 | 7.32 | **9.58** | 1.31× |
+| Serialize a tree, twitter.json | 2.15 | 9.09 | **11.88** | 1.31× |
+| Serialize a tree, mesh.json | 0.51 | 2.23 | **2.45** | 1.10× |
+| Struct mapping, 10 MB of records (`from_json` against a yyjson read plus a hand-written copy; 1.23× in the portable build) | n/a | 2.50 | **2.73** | 1.09× |
 
 Pretty-printing (4-space indent, against yyjson's pretty writer) is ahead on gsoc-2018.json (2.11×),
 twitter.json (1.80×), update-center.json (1.67×), citm_catalog.json (1.47×), github_events.json
 (1.43×), canada.json (1.33×) and tiny_objects.json (1.11×).
 
 **Level** (within measurement noise of yyjson): building a tree from twitter.json, canada.json,
-citm_catalog.json and mesh.json; serializing citm_catalog.json (0.99×), canada.json (1.01×) and
-tiny_objects.json (1.05×).
+citm_catalog.json, mesh.json and records.json (0.99×); serializing citm_catalog.json, canada.json
+(both 1.00×) and tiny_objects.json (1.06×).
 
 **Behind**
 
 | Workload | hyperjson / yyjson |
 | --- | ---: |
-| Build a tree, tiny_objects.json (`{"a":0}` repeated) | 0.74× |
+| Build a tree, tiny_objects.json (`{"a":0}` repeated) | 0.91× |
 | Serialize, records.json | 0.89× |
-| Build a tree, records.json (short strings and numbers) | 0.91× |
 | Pretty-print, records.json / mesh.json | 0.94× / 0.96× |
-| Portable build (`-DHYPERJSON_FORCE_SCALAR`), building a tree (ahead on gsoc-2018.json, 1.10×, and strings_escape_heavy.json, 1.19×) | 0.56× to 0.78× |
-| Portable build, serializing records.json / mesh.json / canada.json | 0.87× to 0.97× |
+| Portable build (`-DHYPERJSON_FORCE_SCALAR`), building a tree (ahead on gsoc-2018.json, 1.10×, and strings_escape_heavy.json, 1.18×; records.json 0.97×, tiny_objects.json 0.82×) | 0.58× to 0.78× on the other seven |
+| Portable build, serializing records.json / mesh.json / canada.json | 0.87× to 0.96× |
 
 SIMD makes each input byte cheaper than in yyjson and each token (key, number, bracket) somewhat
 dearer. Documents whose strings average more than about 7 to 10 bytes come out ahead; documents
-made of tiny tokens do not.
+made of tiny tokens do not. For compact documents of short tokens the tree builder switches to a
+single-pass parser that skips the SIMD stage; it hands the document to the staged parser when its
+slow-path cost grows, so other shapes are unaffected.
 
 x86-64 throughput is not reported: GitHub's runners are too noisy for paired measurements.
 

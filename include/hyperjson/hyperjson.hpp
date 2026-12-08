@@ -2149,6 +2149,7 @@ struct Options {
     bool allow_trailing_commas = false;   // [1,2,] and {"a":1,}
     bool allow_nan_inf = false;           // NaN, Infinity, -Infinity, inf, nan in any case (not +); a number beyond double range is infinity
     bool allow_invalid_unicode = false;   // invalid UTF-8 and raw control characters inside strings (a lone \ud800 escape is still an error)
+    bool single_pass = true;              // Document: false never tries the single-pass tree builder (it reads compact, short-token JSON faster); same result either way
 };
 
 /**
