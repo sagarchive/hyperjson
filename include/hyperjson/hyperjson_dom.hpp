@@ -672,7 +672,6 @@ inline const uint8_t* scan_string_slow(const uint8_t* p, const uint8_t* end, boo
     while (p < end) {
         uint8_t c = *p;
         if (c == '"') return p;
-#if !HYPERJSON_HAS_SIMD
         if (c >= 0x20 && c < 0x80 && c != '\\') {   // plain ASCII: eight bytes at a time while none of them ends the run
             ++p;
             if constexpr (std::endian::native == std::endian::little) {
@@ -685,6 +684,20 @@ inline const uint8_t* scan_string_slow(const uint8_t* p, const uint8_t* end, boo
                 }
             }
             continue;
+        }
+#if !HYPERJSON_HAS_SIMD
+        if (c >= 0xE1 && c <= 0xEF && p + 13 <= end) {   // four three-byte characters at a time: lead bytes E1..EC, EE, EF, then two continuation bytes each
+            uint64_t a;
+            uint32_t b;
+            std::memcpy(&a, p, 8);
+            std::memcpy(&b, p + 8, 4);
+            if constexpr (std::endian::native == std::endian::little) {
+                if ((a & 0xC0F0C0C0F0C0C0F0ULL) == 0x80E08080E08080E0ULL && (b & 0xC0C0F0C0u) == 0x8080E080u) {
+                    const unsigned l0 = static_cast<unsigned>(a & 0xFF) - 0xE1, l1 = static_cast<unsigned>((a >> 24) & 0xFF) - 0xE1,
+                                   l2 = static_cast<unsigned>((a >> 48) & 0xFF) - 0xE1, l3 = ((b >> 8) & 0xFF) - 0xE1;
+                    if (((l0 | l1 | l2 | l3) & 0xFFFFFFF0u) == 0 && l0 != 0xC && l1 != 0xC && l2 != 0xC && l3 != 0xC) { p += 12; continue; }
+                }
+            }
         }
         if (c >= 0xE1 && c <= 0xEF && c != 0xED && p + 4 <= end) {     // a three-byte character (CJK), the common case
             uint32_t w;
@@ -750,10 +763,7 @@ inline const uint8_t* scan_string_slow(const uint8_t* p, const uint8_t* end, boo
                 return nullptr;
             }
         } else {
-            bool sub_esc = false;
-            const uint8_t* next = scan_string_fast(p, end, sub_esc, err);
-            has_escape |= sub_esc;
-            return next;
+            ++p;   // plain ASCII is consumed above; this loop never calls the fast scanner, which calls this one, so the two cannot recurse
         }
     }
     err = Error::UnclosedString;
@@ -827,6 +837,11 @@ namespace detail::spx {
 inline thread_local size_t g_tried = 0, g_taken = 0;
 #endif
 
+inline constexpr struct WsTab {
+    bool v[256] = {};
+    constexpr WsTab() { v[' '] = v['\n'] = v['\r'] = v['\t'] = true; }
+} kWsTab{};
+
 // Bytes that end the plain run of a string: '"', '\\', control bytes and anything >= 0x80 (UTF-8 is checked out of line).
 inline constexpr struct StrStopTable {
     bool v[256] = {};
@@ -857,6 +872,7 @@ inline bool parse(TapeBuilder<false>& b, const uint8_t* const buf, const size_t 
     uint8_t c;
     const uint8_t* k;
     const uint8_t* start;
+    [[maybe_unused]] bool ws_long = false;                      // was the last run of whitespace long?
     bool long_key = false, long_val = false;   // was the last key / value string 16 bytes or more?
     size_t debt = 0;                           // slow-path work so far, in bytes of text it would take the staged parser
     // false: too much of the work is slow, hand the document to the staged parser
@@ -940,6 +956,21 @@ inline bool parse(TapeBuilder<false>& b, const uint8_t* const buf, const size_t 
         if (HYPERJSON_UNLIKELY(*cur <= ' ')) {
 #if !HYPERJSON_HAS_SIMD
             if (cur[1] > ' ' && sp::is_ws(*cur)) { ++cur; return true; }   // a single space (": ") or newline: no call
+            if (!sp::is_ws(*cur)) return true;
+            {
+                // Short runs (indentation of a few levels) a byte at a time, which the branch predictor follows; after a long run, words.
+                if (ws_long) {
+                    const uint8_t* const before = cur;
+                    cur = sp::skip_ws_slow(cur, end);
+                    ws_long = cur - before > 8;
+                    return true;
+                }
+                const uint8_t* const lim = cur + 8;
+                do ++cur; while (kWsTab.v[*cur] && cur < lim);
+                if (HYPERJSON_UNLIKELY(cur == lim && kWsTab.v[*cur])) { cur = sp::skip_ws_slow(cur, end); ws_long = true; }
+                if (cur > end) cur = end;
+                return true;
+            }
 #endif
             const uint8_t* const before = cur;
             cur = sp::skip_ws_slow(cur, end);

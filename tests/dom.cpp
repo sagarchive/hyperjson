@@ -227,16 +227,16 @@ int main(int argc, char** argv) {
             ss << f.rdbuf();
             const std::string raw = ss.str();
             Document d;
-            if (d.parse(raw) != Error::Ok) { std::fprintf(stderr, "parse failed: %s\n", p.c_str()); assert(false); }
+            if (d.parse(raw) != Error::Ok) { std::fprintf(stderr, "parse failed: %s\n", p.string().c_str()); assert(false); }
             yyjson_doc* y = yyjson_read(raw.data(), raw.size(), 0);
             assert(y);
             std::string why;
-            if (!same(d.root(), yyjson_doc_get_root(y), why)) { std::fprintf(stderr, "%s: tree differs (%s)\n", p.c_str(), why.c_str()); assert(false); }
+            if (!same(d.root(), yyjson_doc_get_root(y), why)) { std::fprintf(stderr, "%s: tree differs (%s)\n", p.string().c_str(), why.c_str()); assert(false); }
             // round trip: write, parse the output with yyjson, compare again; and writing is stable
             const std::string out = d.to_string();
             yyjson_doc* y2 = yyjson_read(out.data(), out.size(), 0);
             assert(y2);
-            if (!same(d.root(), yyjson_doc_get_root(y2), why)) { std::fprintf(stderr, "%s: written text differs (%s)\n", p.c_str(), why.c_str()); assert(false); }
+            if (!same(d.root(), yyjson_doc_get_root(y2), why)) { std::fprintf(stderr, "%s: written text differs (%s)\n", p.string().c_str(), why.c_str()); assert(false); }
             Document d2;
             assert(d2.parse(out) == Error::Ok && d2.to_string() == out);
             const std::string pretty = d.to_string({2});
@@ -514,6 +514,34 @@ int main(int argc, char** argv) {
                     std::snprintf(buf, sizeof buf, t, n);
                     agree(buf);
                 }
+        }
+        // runs of three-byte characters (the no-SIMD builder checks four at a time): valid, with E0 / ED leads, and with one byte damaged anywhere
+        {
+            std::mt19937_64 rng(5);
+            const unsigned leads[] = {0xE1, 0xE3, 0xE4, 0xE9, 0xEC, 0xED, 0xEE, 0xEF, 0xE0, 0xF0, 0xE2};
+            for (int i = 0; i < 6000; ++i) {
+                std::string t;
+                const int pre = static_cast<int>(rng() % 9), nch = 1 + static_cast<int>(rng() % 10);
+                t.append(static_cast<size_t>(pre), 'a');
+                for (int k = 0; k < nch; ++k) {
+                    t += static_cast<char>(leads[rng() % 8 == 0 ? rng() % 11 : 1 + rng() % 3]);
+                    t += static_cast<char>(0x80 + rng() % 0x40);
+                    t += static_cast<char>(0x80 + rng() % 0x40);
+                }
+                t.append(rng() % 3, 'z');
+                if (rng() % 2) t[rng() % t.size()] = static_cast<char>(rng() % 256);
+                agree("[\"" + t + "\"]");
+                agree("{\"" + t + "\":\"" + t + "\"}");
+            }
+        }
+        // one long string that keeps changing between plain text, multi-byte characters and escapes: the scanner must loop, not recurse
+        {
+            std::string t;
+            for (size_t i = 0; i < 300000; ++i) t += "a\xc3\xa9\\n";
+            agree("[\"" + t + "\"]");
+            Document d;
+            assert(d.parse("[\"" + t + "\"]") == Error::Ok);
+            assert(d.root()[0].as_string().size() == 300000 * 4);   // 'a', two bytes of e-acute, a newline
         }
         // a string that needs the two-word form, and keys / values with escapes
         agree("[\"" + std::string((1u << 20) + 5, 'x') + "\",1]");

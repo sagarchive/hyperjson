@@ -173,32 +173,33 @@ its ratio, and the limits of the comparison are in [docs/benchmarks.md](docs/ben
 | Serialize a tree, update-center.json | 1.66 | 7.32 | **9.58** | 1.31× |
 | Serialize a tree, twitter.json | 2.15 | 9.09 | **11.88** | 1.31× |
 | Serialize a tree, mesh.json | 0.51 | 2.23 | **2.45** | 1.10× |
-| Struct mapping, 10 MB of records (`from_json` against a yyjson read plus a hand-written copy; 1.23× in the portable build) | n/a | 2.50 | **2.73** | 1.09× |
+| Struct mapping, 10 MB of records (`from_json` against a yyjson read plus a hand-written copy; 1.20× in the portable build) | n/a | 1.87 | **1.99** | 1.06× |
 
 Pretty-printing (4-space indent, against yyjson's pretty writer) is ahead on gsoc-2018.json (2.11×),
 twitter.json (1.80×), update-center.json (1.67×), citm_catalog.json (1.47×), github_events.json
 (1.43×), canada.json (1.33×) and tiny_objects.json (1.11×).
 
 **Level** (within measurement noise of yyjson): building a tree from twitter.json, canada.json,
-citm_catalog.json, mesh.json and records.json (0.96×); serializing citm_catalog.json, canada.json
+citm_catalog.json, mesh.json and records.json (0.95×); serializing citm_catalog.json, canada.json
 (both 1.00×) and tiny_objects.json (1.06×).
 
 **Behind**
 
 | Workload | hyperjson / yyjson |
 | --- | ---: |
-| Build a tree, tiny_objects.json (`{"a":0}` repeated) | 0.89× |
+| Build a tree, tiny_objects.json (`{"a":0}` repeated) | 0.90× |
 | Serialize, records.json | 0.89× |
 | Pretty-print, records.json / mesh.json | 0.94× / 0.96× |
-| Portable build (`-DHYPERJSON_FORCE_SCALAR`), building a tree from twitter.json / github_events.json / update-center.json / citm_catalog.json / tiny_objects.json (ahead on gsoc-2018.json 1.33×, canada.json 1.17×, mesh.json 1.13×, strings_escape_heavy.json 1.22×; records.json level at 1.02×) | 0.67× / 0.82× / 0.96× / 0.91× / 0.90× |
-| Portable build, serializing records.json / mesh.json / canada.json | 0.87× / 0.95× / 0.87× |
+| Portable build (`-DHYPERJSON_FORCE_SCALAR`), building a tree from twitter.json / github_events.json / update-center.json / citm_catalog.json / tiny_objects.json (ahead on gsoc-2018.json 1.31×, canada.json 1.19×, mesh.json 1.14×, strings_escape_heavy.json 1.25×; records.json level at 1.04×) | 0.75× / 0.91× / 0.97× / 0.90× / 0.90× |
+| Portable build, serializing records.json / mesh.json / canada.json | 0.87× / 0.97× / 0.87× |
 
 SIMD makes each input byte cheaper than in yyjson and each token (key, number, bracket) somewhat
 dearer. Documents whose strings average more than about 7 to 10 bytes come out ahead; documents
 made of tiny tokens do not. For compact documents of short tokens the tree builder switches to a
 single-pass parser that skips the SIMD stage; it hands the document to the staged parser when its
 slow-path cost grows, so other shapes are unaffected. Without SIMD it never hands over, since
-the staged parser is the slower one there, and it reads numbers and non-ASCII strings in 8-byte words.
+the staged parser is the slower one there, and it reads numbers and non-ASCII strings in 8-byte words, and skips short runs of indentation
+a byte at a time.
 
 x86-64 throughput is not reported: GitHub's runners are too noisy for paired measurements.
 

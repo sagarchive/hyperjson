@@ -281,6 +281,14 @@ int main() {
             if (r.first == Error::Ok || (want != Error::Ok && r.first != want)) { std::fprintf(stderr, "expected %s, got %s: %.*s\n", error_name(want), error_name(r.first), int(j.size()), j.data()); std::abort(); }
         };
 
+        // a long string that keeps switching between plain text, multi-byte characters and escapes, as a field and as a skipped value
+        {
+            std::string t;
+            for (size_t i = 0; i < 300000; ++i) t += "a\xc3\xa9\\n";
+            Edge e = ok("{\"s\":\"" + t + "\",\"skipped\":\"" + t + "\"}");
+            assert(e.s.size() == 300000 * 4);
+        }
+
         // in order, out of order, gaps, unknown members anywhere, whitespace everywhere
         { Edge e = ok(R"({"i":1,"u":2,"b":true,"s":"x","note":"n"})"); assert(e.i == 1 && e.u == 2 && e.b && e.s == "x" && e.note == "n"); }
         { Edge e = ok(R"({"note":"n","s":"x","b":true,"u":2,"i":1})"); assert(e.i == 1 && e.u == 2 && e.b && e.s == "x" && e.note == "n"); }

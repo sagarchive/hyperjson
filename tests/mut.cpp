@@ -193,10 +193,10 @@ int main(int argc, char** argv) {
             const std::string via_tree = d.to_string();
             MutDoc m;
             assert(m.parse(raw) == Error::Ok);
-            if (m.to_string() != via_tree) { std::fprintf(stderr, "%s: MutDoc::parse differs\n", p.c_str()); assert(false); }
+            if (m.to_string() != via_tree) { std::fprintf(stderr, "%s: MutDoc::parse differs\n", p.string().c_str()); assert(false); }
             MutDoc im;
             im.set_root(im.import(d.root()));
-            if (im.to_string() != via_tree) { std::fprintf(stderr, "%s: import differs\n", p.c_str()); assert(false); }
+            if (im.to_string() != via_tree) { std::fprintf(stderr, "%s: import differs\n", p.string().c_str()); assert(false); }
             MutDoc cp;
             cp.set_root(cp.import(im.root()));
             assert(equals(cp.root(), m.root()));
