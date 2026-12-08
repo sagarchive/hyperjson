@@ -714,7 +714,339 @@ struct FlatFused {
     HYPERJSON_INLINE void on_null() { Ev e; scalar(e); }
 };
 
+// ---------------------------------------------------------------------------------------
+// Flat structs read straight from the text, with no events: a member's `"name":` is one
+// compile-time memcmp and its value goes to the member's own parser. Anything else (members
+// out of order, missing, repeated, with escaped or unknown keys, space before the colon, ...)
+// drops, at the exact byte, into a general loop of the same single pass.
+// This path only accepts what the validating parser accepts and fills the members the way the
+// event reader does; on any failure from_json reruns the event reader, which owns the error codes.
+// Bytes at or past `end` may be read (the input is padded or overreadable) but never count:
+// every structural byte is checked against `end`.
+// ---------------------------------------------------------------------------------------
+struct KeyPat {            // "\"name\":" as bytes; n == 0: the name is too long for the table
+    char b[64] = {};
+    uint8_t n = 0;
+};
+
+HYPERJSON_INLINE uint8_t peek(const uint8_t* p, const uint8_t* end) noexcept { return p < end ? *p : uint8_t{0}; }
+HYPERJSON_INLINE const uint8_t* skipws(const uint8_t* p, const uint8_t* end) noexcept { return *p <= ' ' ? sp::skip_ws_slow(p, end) : p; }
+
+// Skips one value (cur at its first byte, no whitespace before it), validating it as RFC 8259.
+// level is the nesting level a container starting here would have. Iterative: the cursor stays in
+// a register and each open container is one bit (1 = object); callers keep max_depth <= 1024.
+[[gnu::noinline]]
+inline bool skip_value(const uint8_t*& cur, const uint8_t* end, size_t level, size_t max_depth) noexcept {
+    const uint8_t* p = cur;
+    uint64_t kinds[16];
+    size_t depth = 0;
+    size_t room = max_depth >= level ? max_depth - level + 1 : 0;   // containers that may be open at once
+    if (room > 1024) room = 1024;
+    uint8_t c;
+    bool esc;
+    Error e = Error::Ok;
+    const uint8_t* k;
+value:
+    c = peek(p, end);
+    if (c == '"') {
+        k = sp::scan_string_fast(p + 1, end, esc, e);
+        if (!k) return false;
+        p = k + 1;
+    } else if (c == '{' || c == '[') {
+        if (depth >= room) return false;
+        p = skipws(p + 1, end);
+        if (peek(p, end) == (c == '{' ? '}' : ']')) {
+            ++p;
+        } else {
+            const size_t w = depth >> 6, bit = depth & 63;
+            const uint64_t isobj = c == '{';
+            kinds[w] = bit == 0 ? isobj : (kinds[w] & ~(uint64_t{1} << bit)) | (isobj << bit);
+            ++depth;
+            if (isobj) goto key;
+            goto value;
+        }
+    } else if (c == 't') {
+        if (end - p < 4 || std::memcmp(p, "true", 4) != 0) return false;
+        p += 4;
+    } else if (c == 'f') {
+        if (end - p < 5 || std::memcmp(p, "false", 5) != 0) return false;
+        p += 5;
+    } else if (c == 'n') {
+        if (end - p < 4 || std::memcmp(p, "null", 4) != 0) return false;
+        p += 4;
+    } else if (c == '-' || static_cast<uint8_t>(c - '0') <= 9) {   // the number grammar only: the value is not needed
+        auto dig = [](uint8_t x) { return static_cast<uint8_t>(x - '0') <= 9; };
+        const uint8_t* const start = p;
+        bool check_range = false;   // a double overflow (1e400) is an error in the tree, so those tokens get the full parse
+        p += c == '-';
+        if (*p == '0') ++p;
+        else if (static_cast<uint8_t>(*p - '1') <= 8) { do ++p; while (dig(*p)); }
+        else return false;
+        if (*p == '.') { ++p; if (!dig(*p)) return false; do ++p; while (dig(*p)); }
+        if ((*p | 0x20) == 'e') { check_range = true; ++p; if (*p == '+' || *p == '-') ++p; if (!dig(*p)) return false; do ++p; while (dig(*p)); }
+        if (p > end) return false;
+        if (check_range || p - start > 300) {
+            Number n;
+            if (parse_number(reinterpret_cast<const char*>(start), n) != Error::Ok) return false;
+        }
+    } else {
+        return false;
+    }
+after_value:
+    if (depth == 0) { cur = p; return true; }
+    p = skipws(p, end);
+    c = peek(p, end);
+    {
+        const size_t d = depth - 1;
+        const bool obj = (kinds[d >> 6] >> (d & 63)) & 1;
+        if (c == ',') {
+            p = skipws(p + 1, end);
+            if (obj) goto key;
+            goto value;
+        }
+        if (c != (obj ? '}' : ']')) return false;
+        ++p;
+        --depth;
+        goto after_value;
+    }
+key:
+    if (peek(p, end) != '"') return false;
+    k = sp::scan_string_fast(p + 1, end, esc, e);
+    if (!k) return false;
+    p = skipws(k + 1, end);
+    if (peek(p, end) != ':') return false;
+    p = skipws(p + 1, end);
+    goto value;
+}
+
+// One member's value at p (no whitespace before it). Advances p; false: not this type or malformed.
+template <class M>
+HYPERJSON_INLINE bool read_member(M& m, const uint8_t*& p, const uint8_t* end) {
+    if constexpr (std::is_same_v<M, bool>) {
+        if (end - p >= 4 && std::memcmp(p, "true", 4) == 0) { m = true; p += 4; return true; }
+        if (end - p >= 5 && std::memcmp(p, "false", 5) == 0) { m = false; p += 5; return true; }
+        return false;
+    } else if constexpr (std::is_integral_v<M>) {
+        const char* q = reinterpret_cast<const char*>(p);
+        uint64_t u;
+        if constexpr (std::is_signed_v<M>) {
+            const bool neg = *q == '-';   // "-0" is a double in the tree, so it is not an integer here either
+            q += neg;
+            if (parse_u64_advance(q, u) != Error::Ok) return false;
+            int64_t v;
+            if (neg) { if (u == 0 || u > (uint64_t{1} << 63)) return false; v = static_cast<int64_t>(0 - u); }
+            else { if (u > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) return false; v = static_cast<int64_t>(u); }
+            if constexpr (sizeof(M) < 8) if (v < static_cast<int64_t>(std::numeric_limits<M>::min()) || v > static_cast<int64_t>(std::numeric_limits<M>::max())) return false;
+            m = static_cast<M>(v);
+        } else {
+            if (parse_u64_advance(q, u) != Error::Ok) return false;
+            if constexpr (sizeof(M) < 8) if (u > static_cast<uint64_t>(std::numeric_limits<M>::max())) return false;
+            m = static_cast<M>(u);
+        }
+        p = reinterpret_cast<const uint8_t*>(q);
+        return true;
+    } else if constexpr (std::is_floating_point_v<M>) {
+        double d;
+        if (parse_double_fast(reinterpret_cast<const char*>(p), d) != Error::Ok) return false;
+        while (p < end && (static_cast<uint8_t>(*p - '0') <= 9 || *p == '.' || *p == '-' || *p == '+' || (*p | 0x20) == 'e')) ++p;
+        m = static_cast<M>(d);
+        return true;
+    } else if constexpr (std::is_same_v<M, std::string>) {
+        if (peek(p, end) != '"') return false;
+        bool esc;
+        Error e = Error::Ok;
+        const uint8_t* k = sp::scan_string_fast(p + 1, end, esc, e);
+        if (!k) return false;
+        const char* b = reinterpret_cast<const char*>(p + 1);
+        const size_t n = static_cast<size_t>(k - (p + 1));
+        if (!esc) {
+            m.assign(b, n);
+        } else {
+            m.resize(n);
+            m.resize(unescape(std::string_view(b, n), m.data()));
+        }
+        p = k + 1;
+        return true;
+    } else {   // std::optional<X>
+        if (peek(p, end) == 'n') {
+            if (end - p < 4 || std::memcmp(p, "null", 4) != 0) return false;
+            m.reset();
+            p += 4;
+            return true;
+        }
+        return read_member(m.emplace(), p, end);
+    }
+}
+
+template <class S>
+struct FlatReader {
+    using SF = StructFrame<S>;
+    static constexpr size_t N = SF::N;
+    static constexpr size_t kChain = N < 16 ? N : 16;   // members tried in declaration order, straight-line
+    enum class Res { Closed, Drop, Fail };
+
+    static constexpr std::array<KeyPat, N> kPat = []<size_t... I>(std::index_sequence<I...>) {
+        std::array<KeyPat, N> r{};
+        auto one = [](KeyPat& k, const FieldName& f) {
+            if (f.n + 3 > sizeof k.b) return;
+            k.b[0] = '"';
+            for (size_t i = 0; i < f.n; ++i) k.b[1 + i] = f.full[i];
+            k.b[1 + f.n] = '"';
+            k.b[2 + f.n] = ':';
+            k.n = static_cast<uint8_t>(f.n + 3);
+        };
+        (one(r[I], SF::kNames[I]), ...);
+        return r;
+    }(std::make_index_sequence<N>{});
+
+    static constexpr uint64_t kRequired = []<size_t... I>(std::index_sequence<I...>) {
+        return ((IsOptional<std::remove_cvref_t<decltype(std::declval<S&>().*(std::get<I>(SF::kFields).ptr))>>::value ? 0ULL : (1ULL << I)) | ... | 0ULL);
+    }(std::make_index_sequence<N>{});
+
+    template <size_t I>
+    static HYPERJSON_INLINE auto& member(S& s) { return s.*(std::get<I>(SF::kFields).ptr); }
+
+    // Member I, if the text at cur is exactly its `"name":`; then, after a comma, member I + 1, ...
+    template <size_t I>
+    static HYPERJSON_INLINE Res chain(S& s, const uint8_t*& cur, const uint8_t* end, uint64_t& seen) {
+        if constexpr (I >= kChain || kPat[I].n == 0) {
+            return Res::Drop;
+        } else {
+            constexpr KeyPat kp = kPat[I];
+            if (static_cast<size_t>(end - cur) < kp.n || std::memcmp(cur, kp.b, kp.n) != 0) return Res::Drop;
+            const uint8_t* p = skipws(cur + kp.n, end);
+            if (!read_member(member<I>(s), p, end) || p > end) return Res::Fail;
+            seen |= 1ULL << I;
+            p = skipws(p, end);
+            if (*p == ',') {
+                if (++p > end) return Res::Fail;
+                cur = skipws(p, end);
+                return chain<I + 1>(s, cur, end, seen);
+            }
+            if (*p == '}') {
+                if (++p > end) return Res::Fail;
+                cur = p;
+                return Res::Closed;
+            }
+            return Res::Fail;
+        }
+    }
+
+    [[gnu::noinline]] static bool dispatch(size_t idx, S& s, const uint8_t*& cur, const uint8_t* end) {
+        bool ok = false;
+        [&]<size_t... I>(std::index_sequence<I...>) {
+            (void)((idx == I && (ok = read_member(member<I>(s), cur, end), true)) || ...);
+        }(std::make_index_sequence<N>{});
+        return ok && cur <= end;
+    }
+
+    // The rest of an object, any order: cur at a key (after_comma) or at the first key or '}'.
+    [[gnu::noinline]] static bool rest(S& s, const uint8_t*& cur, const uint8_t* end, uint64_t& seen, bool after_comma,
+                                       const SerdeOptions& so, size_t level, size_t max_depth) {
+        std::string scratch;
+        for (;;) {
+            cur = skipws(cur, end);
+            uint8_t c = peek(cur, end);
+            if (c == '}' && !after_comma) { ++cur; return true; }   // "{}" ok, "{...,}" is not
+            if (c != '"') return false;
+            bool esc;
+            Error e = Error::Ok;
+            const uint8_t* k = sp::scan_string_fast(cur + 1, end, esc, e);
+            if (!k) return false;
+            std::string_view key(reinterpret_cast<const char*>(cur + 1), static_cast<size_t>(k - (cur + 1)));
+            if (esc) {
+                scratch.resize(key.size() + 16);   // room for the 16-byte compares in key_is
+                scratch.resize(unescape(key, scratch.data()));
+                scratch.reserve(scratch.size() + 16);
+                key = scratch;
+            }
+            cur = skipws(k + 1, end);
+            if (peek(cur, end) != ':') return false;
+            cur = skipws(cur + 1, end);
+            size_t idx = 0;
+            while (idx < N && !key_is(key, SF::kNames[idx])) ++idx;
+            if (idx == N) {
+                if (so.deny_unknown_fields || !skip_value(cur, end, level + 1, max_depth)) return false;
+            } else {
+                if (!dispatch(idx, s, cur, end)) return false;
+                seen |= 1ULL << idx;
+            }
+            cur = skipws(cur, end);
+            c = peek(cur, end);
+            if (c == '}') { ++cur; return true; }
+            if (c != ',') return false;
+            ++cur;
+            after_comma = true;
+        }
+    }
+
+    // One object; cur just past its '{' and whitespace.
+    static HYPERJSON_INLINE bool object(S& s, const uint8_t*& cur, const uint8_t* end, const SerdeOptions& so, size_t level, size_t max_depth) {
+        if (level > max_depth) return false;
+        uint64_t seen = 0;
+        Res r = chain<0>(s, cur, end, seen);
+        if (r == Res::Fail) return false;
+        if (r == Res::Drop && !rest(s, cur, end, seen, seen != 0, so, level, max_depth)) return false;
+        return !so.require_all_fields || (seen & kRequired) == kRequired;
+    }
+};
+
+// S, or a vector of S, from the text. false: failed (the caller reruns the event reader for the error).
+template <class T>
+bool read_flat(T& out, const uint8_t* cur, size_t len, const SerdeOptions& so, size_t max_depth) {
+    using S = typename FlatRoot<T>::S;
+    using R = FlatReader<S>;
+    const uint8_t* const end = cur + len;
+    cur = skipws(cur, end);
+    if constexpr (FlatRoot<T>::vec) {
+        if (peek(cur, end) != '[' || max_depth < 1) return false;
+        out.clear();
+        cur = skipws(cur + 1, end);
+        if (peek(cur, end) == ']') {
+            ++cur;
+        } else {
+            const uint8_t* const first = cur;
+            for (;;) {
+                if (peek(cur, end) != '{') return false;
+                cur = skipws(cur + 1, end);
+                if (!R::object(out.emplace_back(), cur, end, so, 2, max_depth)) return false;
+                if (out.size() == 32) {   // size the vector once from the elements so far (never more than ~2x the input in bytes)
+                    const size_t avg = static_cast<size_t>(cur - first) / 32 + 1;
+                    const size_t est = static_cast<size_t>(end - cur) / avg;
+                    out.reserve(out.size() + std::min(est + est / 16 + 8, (2 * len + 4096) / sizeof(S)));
+                }
+                cur = skipws(cur, end);
+                const uint8_t c = peek(cur, end);
+                if (c == ']') { ++cur; break; }
+                if (c != ',') return false;
+                cur = skipws(cur + 1, end);
+            }
+        }
+    } else {
+        if (peek(cur, end) != '{') return false;
+        cur = skipws(cur + 1, end);
+        if (!R::object(out, cur, end, so, 1, max_depth)) return false;
+    }
+    return skipws(cur, end) == end;
+}
+
+// The event reader: the validating parser drives the visitor, and owns every error code.
+template <class T>
+Error from_json_events(std::string_view json, T& out, const Options& opt, const SerdeOptions& so) {
+    if constexpr (FlatRoot<T>::value) {
+        FlatFused<T> f(out, so);
+        const Error e = parse_sax(json, f, opt);
+        return e != Error::Ok ? e : f.err;
+    } else {
+        Fused f(so, target_of(out));
+        const Error e = parse_sax(json, f, opt);
+        if (e != Error::Ok) return e;
+        return f.err;
+    }
+}
+
 }  // namespace detail
+
 
 // From a tree already parsed.
 template <class T>
@@ -723,7 +1055,7 @@ Error from_value(const Value& v, T& out, const SerdeOptions& so = {}) {
 }
 
 // From JSON text. T is a registered struct, or any supported container / scalar type. The
-// document is validated in full, then read straight into out with no tree in between (lenient
+// document is validated in full as it is read, straight into out with no tree in between (lenient
 // input goes through a Document instead).
 template <class T>
 Error from_json(std::string_view json, T& out, const Options& opt = {}, const SerdeOptions& so = {}) {
@@ -733,14 +1065,12 @@ Error from_json(std::string_view json, T& out, const Options& opt = {}, const Se
         return detail::read_value(d.root(), out, so);
     }
     if constexpr (detail::FlatRoot<T>::value) {
-        detail::FlatFused<T> f(out, so);
-        const Error e = parse_sax(json, f, opt);
-        return e != Error::Ok ? e : f.err;
+        if (opt.max_depth <= 1024) {   // the direct reader recurses to skip unknown members: bound it
+            detail::InputGuard guard(json.data(), json.size());
+            if (detail::read_flat(out, reinterpret_cast<const uint8_t*>(guard.data()), json.size(), so, opt.max_depth)) return Error::Ok;
+        }   // any failure: the event reader below gives the error code
     }
-    detail::Fused f(so, detail::target_of(out));
-    const Error e = parse_sax(json, f, opt);
-    if (e != Error::Ok) return e;
-    return f.err;
+    return detail::from_json_events(json, out, opt, so);
 }
 
 template <class T>

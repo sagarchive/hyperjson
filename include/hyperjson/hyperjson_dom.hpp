@@ -17,6 +17,7 @@
 #include "hyperjson_write.hpp"
 
 #include <atomic>
+#include <bit>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -498,10 +499,702 @@ struct TapeBuilder {
     HYPERJSON_INLINE void on_null() { if (!ensure(1)) return; ++cnt; *w++ = detail::make_tag(detail::T_NULL, 0); }
 };
 
+// ===== Fix 1: Single-pass pointer-driven DOM parser (detail::sp) =====
+namespace detail::sp {
+
+[[gnu::always_inline]]
+inline bool is_ws(uint8_t c) noexcept {
+    return c == ' ' || c == '\n' || c == '\r' || c == '\t';
+}
+
+[[gnu::noinline]]
+inline const uint8_t* skip_ws_slow(const uint8_t* p, const uint8_t* end) noexcept {
+    if (p >= end || !is_ws(*p)) return p;
+    ++p;
+    if (p < end && *p > ' ') return p;
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) ++p;
+    return p;
+}
+
+[[gnu::always_inline]]
+inline const uint8_t* skip_ws(const uint8_t* p, const uint8_t* end) noexcept {
+    if (*p <= ' ') [[unlikely]] return skip_ws_slow(p, end);
+    return p;
+}
+
+consteval uint32_t make_u32(char a, char b, char c, char d) noexcept {
+    return uint32_t(static_cast<uint8_t>(a)) |
+           (uint32_t(static_cast<uint8_t>(b)) << 8) |
+           (uint32_t(static_cast<uint8_t>(c)) << 16) |
+           (uint32_t(static_cast<uint8_t>(d)) << 24);
+}
+inline constexpr uint32_t kTrueU32  = make_u32('t', 'r', 'u', 'e');
+inline constexpr uint32_t kAlseU32  = make_u32('a', 'l', 's', 'e');
+inline constexpr uint32_t kNullU32  = make_u32('n', 'u', 'l', 'l');
+
+#if !defined(HYPERJSON_FORCE_SCALAR) && defined(__ARM_NEON)
+  #include <arm_neon.h>
+  #define HJSON_SP_NEON 1
+#elif !defined(HYPERJSON_FORCE_SCALAR) && defined(__SSE2__)
+  #include <emmintrin.h>
+  #define HJSON_SP_SSE2 1
+#endif
+
+[[gnu::noinline]]
+inline const uint8_t* scan_string_slow(const uint8_t* p, const uint8_t* end, bool& has_escape, Error& err) noexcept;
+
+[[gnu::always_inline]]
+inline const uint8_t* scan_string_fast(const uint8_t* p, const uint8_t* end, bool& has_escape, Error& err) noexcept {
+    has_escape = false;
+#if defined(HJSON_SP_NEON)
+    const uint8x16_t v_quote = vdupq_n_u8('"');
+    const uint8x16_t v_bs    = vdupq_n_u8('\\');
+    const int8x16_t  v_ctrl  = vdupq_n_s8(0x20);
+    uint8x16_t v = vld1q_u8(p);
+    uint8x16_t sp = vorrq_u8(
+        vorrq_u8(vceqq_u8(v, v_quote), vceqq_u8(v, v_bs)),
+        vcltq_s8(vreinterpretq_s8_u8(v), v_ctrl)
+    );
+    uint64_t mask = vget_lane_u64(
+        vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(sp), 4)), 0
+    );
+    if (mask != 0) [[likely]] {
+        unsigned idx = static_cast<unsigned>(ctz64(mask)) >> 2;
+        const uint8_t* hit = p + idx;
+        if (hit < end && *hit == '"') [[likely]] return hit;
+        if (*hit < 0x20) { err = Error::UnescapedControlChar; return nullptr; }
+        return scan_string_slow(hit, end, has_escape, err);
+    }
+    p += 16;
+    while (p < end) {
+        uint8x16_t v0 = vld1q_u8(p);
+        uint8x16_t s0 = vorrq_u8(
+            vorrq_u8(vceqq_u8(v0, v_quote), vceqq_u8(v0, v_bs)),
+            vcltq_s8(vreinterpretq_s8_u8(v0), v_ctrl)
+        );
+        uint8x16_t v1 = vld1q_u8(p + 16);
+        uint8x16_t s1 = vorrq_u8(
+            vorrq_u8(vceqq_u8(v1, v_quote), vceqq_u8(v1, v_bs)),
+            vcltq_s8(vreinterpretq_s8_u8(v1), v_ctrl)
+        );
+        if (vmaxvq_u8(vorrq_u8(s0, s1)) != 0) {
+            uint64_t m0 = vget_lane_u64(
+                vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(s0), 4)), 0
+            );
+            if (m0 != 0) {
+                const uint8_t* hit = p + (static_cast<unsigned>(ctz64(m0)) >> 2);
+                if (hit < end && *hit == '"') [[likely]] return hit;
+                if (*hit < 0x20) { err = Error::UnescapedControlChar; return nullptr; }
+                return scan_string_slow(hit, end, has_escape, err);
+            }
+            uint64_t m1 = vget_lane_u64(
+                vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(s1), 4)), 0
+            );
+            const uint8_t* hit = p + 16 + (static_cast<unsigned>(ctz64(m1)) >> 2);
+            if (hit < end && *hit == '"') [[likely]] return hit;
+            if (*hit < 0x20) { err = Error::UnescapedControlChar; return nullptr; }
+            return scan_string_slow(hit, end, has_escape, err);
+        }
+        p += 32;
+    }
+    return nullptr;
+#elif defined(HJSON_SP_SSE2)
+    const __m128i v_quote = _mm_set1_epi8('"');
+    const __m128i v_bs    = _mm_set1_epi8('\\');
+    const __m128i v_ctrl  = _mm_set1_epi8(0x20);
+    while (p < end) {
+        __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+        __m128i sp = _mm_or_si128(
+            _mm_or_si128(_mm_cmpeq_epi8(v, v_quote), _mm_cmpeq_epi8(v, v_bs)),
+            _mm_cmpgt_epi8(v_ctrl, v)
+        );
+        uint32_t mask = static_cast<uint32_t>(_mm_movemask_epi8(sp));
+        if (mask != 0) [[likely]] {
+            const uint8_t* hit = p + countr_zero(mask);
+            if (hit < end && *hit == '"') [[likely]] return hit;
+            if (*hit < 0x20) { err = Error::UnescapedControlChar; return nullptr; }
+            return scan_string_slow(hit, end, has_escape, err);
+        }
+        p += 16;
+    }
+    return nullptr;
+#else
+    if constexpr (std::endian::native == std::endian::little) {
+        constexpr uint64_t kLo = 0x0101010101010101ULL;
+        constexpr uint64_t kHi = 0x8080808080808080ULL;
+        constexpr uint64_t kQt = 0x2222222222222222ULL;
+        constexpr uint64_t kBs = 0x5C5C5C5C5C5C5C5CULL;
+        constexpr uint64_t kSp = 0x2020202020202020ULL;
+        while (p < end) {
+            uint64_t w;
+            std::memcpy(&w, p, 8);
+            uint64_t q = w ^ kQt;
+            uint64_t b = w ^ kBs;
+            uint64_t m = (((w - kSp) & ~w)
+                       | ((q - kLo) & ~q)
+                       | ((b - kLo) & ~b)
+                       | (w & kHi)) & kHi;
+            if (m != 0) [[likely]] {
+                const uint8_t* hit = p + (ctz64(m) >> 3);
+                if (hit < end && *hit == '"') [[likely]] return hit;
+                if (*hit < 0x20) { err = Error::UnescapedControlChar; return nullptr; }
+                return scan_string_slow(hit, end, has_escape, err);
+            }
+            p += 8;
+        }
+        return nullptr;
+    } else {
+        while (p < end) {
+            uint8_t c = *p;
+            if (c == '"') return p;
+            if (c == '\\' || c < 0x20 || c >= 0x80) return scan_string_slow(p, end, has_escape, err);
+            ++p;
+        }
+        return nullptr;
+    }
+#endif
+}
+
+[[gnu::noinline]]
+inline const uint8_t* scan_string_slow(const uint8_t* p, const uint8_t* end, bool& has_escape, Error& err) noexcept {
+    while (p < end) {
+        uint8_t c = *p;
+        if (c == '"') return p;
+        if (c == '\\') {
+            has_escape = true;
+            if (++p >= end) { err = Error::UnclosedString; return nullptr; }
+            uint8_t e = *p++;
+            switch (e) {
+                case '"': case '\\': case '/': case 'b': case 'f':
+                case 'n': case 'r': case 't': break;
+                case 'u':
+                    if (p + 4 > end) { err = Error::UnclosedString; return nullptr; }
+                    for (int i = 0; i < 4; ++i) {
+                        uint8_t h = p[i];
+                        if (!((h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F')))
+                            { err = Error::InvalidSyntax; return nullptr; }
+                    }
+                    {   // surrogates come in pairs, consumed together here: a low one seen alone is lone
+                        const int u = hex4_at(reinterpret_cast<const char*>(p));
+                        p += 4;
+                        if (u >= 0xDC00 && u <= 0xDFFF) { err = Error::InvalidSyntax; return nullptr; }
+                        if (u >= 0xD800 && u <= 0xDBFF) {
+                            if (p + 6 > end || p[0] != '\\' || p[1] != 'u') { err = Error::InvalidSyntax; return nullptr; }
+                            const int lo = hex4_at(reinterpret_cast<const char*>(p + 2));
+                            if (lo < 0xDC00 || lo > 0xDFFF) { err = Error::InvalidSyntax; return nullptr; }
+                            p += 6;
+                        }
+                    }
+                    break;
+                default: {
+                    if (e < 0x20) {
+                        err = Error::UnescapedControlChar;
+                        return nullptr;
+                    }
+                    err = Error::InvalidSyntax;
+                    return nullptr;
+                }
+            }
+        } else if (c < 0x20) {
+            err = Error::UnescapedControlChar;
+            return nullptr;
+        } else if (c >= 0x80) {
+            if (c < 0xC2) { err = Error::InvalidUtf8; return nullptr; }
+            if (c <= 0xDF) {
+                if (p + 2 > end || (p[1] & 0xC0) != 0x80) { err = Error::InvalidUtf8; return nullptr; }
+                p += 2;
+            } else if (c <= 0xEF) {
+                if (p + 3 > end || (p[1] & 0xC0) != 0x80 || (p[2] & 0xC0) != 0x80) { err = Error::InvalidUtf8; return nullptr; }
+                if ((c == 0xE0 && p[1] < 0xA0) || (c == 0xED && p[1] >= 0xA0)) { err = Error::InvalidUtf8; return nullptr; }
+                p += 3;
+            } else if (c <= 0xF4) {
+                if (p + 4 > end || (p[1] & 0xC0) != 0x80 || (p[2] & 0xC0) != 0x80 || (p[3] & 0xC0) != 0x80) { err = Error::InvalidUtf8; return nullptr; }
+                if ((c == 0xF0 && p[1] < 0x90) || (c == 0xF4 && p[1] >= 0x90)) { err = Error::InvalidUtf8; return nullptr; }
+                p += 4;
+            } else {
+                err = Error::InvalidUtf8;
+                return nullptr;
+            }
+        } else {
+            bool sub_esc = false;
+            const uint8_t* next = scan_string_fast(p, end, sub_esc, err);
+            has_escape |= sub_esc;
+            return next;
+        }
+    }
+    err = Error::UnclosedString;
+    return nullptr;
+}
+
+// Scan a JSON string after the opening quote. Returns the position past the closing quote,
+// or nullptr on error. Sets sv to the raw bytes in the input buffer, and has_escape if any
+// backslash was seen.
+[[gnu::always_inline]]
+inline const uint8_t* parse_string_view(
+    const uint8_t* p,       // right after opening '"'
+    const uint8_t* end,
+    std::string_view& sv,
+    bool& has_escape,
+    Error& err
+) noexcept {
+    const uint8_t* kend = scan_string_fast(p, end, has_escape, err);
+    if (!kend) return nullptr;
+    sv = std::string_view(reinterpret_cast<const char*>(p), static_cast<size_t>(kend - p));
+    return kend + 1;  // past closing quote
+}
+
+template <typename Sink>
+[[gnu::always_inline]]
+inline bool parse_number_in_container(const uint8_t*& cur, const uint8_t* end, Sink& sink) noexcept {
+    const uint8_t* start = cur;
+    uint8_t c = *cur;
+    if (c == '0') {
+        uint8_t next = cur[1];
+        if (static_cast<uint8_t>(next - '0') > 9 && next != '.' && (next | 0x20) != 'e') [[likely]] {
+            sink.emit_i64(0);
+            ++cur;
+            return true;
+        }
+        return sink.parse_number_full(start, end, cur);
+    }
+    if (c != '-') {
+        uint64_t val = static_cast<uint64_t>(c - '0');
+        ++cur;
+        uint8_t d = static_cast<uint8_t>(*cur - '0');
+        if (d <= 9 && cur < end) {
+            const uint8_t* limit = start + 18;
+            do {
+                val = val * 10 + d;
+                ++cur;
+                if (cur >= end) break;
+                d = static_cast<uint8_t>(*cur - '0');
+            } while (d <= 9 && cur < limit);
+            if (cur == limit && d <= 9 && cur < end) [[unlikely]] {
+                return sink.parse_number_full(start, end, cur);
+            }
+        }
+        if (cur < end && (*cur == '.' || (*cur | 0x20) == 'e')) [[unlikely]] {
+            return sink.parse_number_full(start, end, cur);
+        }
+        sink.emit_i64(static_cast<int64_t>(val));
+        return true;
+    }
+    ++cur;
+    if (cur >= end) return sink.parse_number_full(start, end, cur);
+    c = *cur;
+    if (static_cast<uint8_t>(c - '1') > 8) [[unlikely]] {
+        return sink.parse_number_full(start, end, cur);
+    }
+    uint64_t val = static_cast<uint64_t>(c - '0');
+    ++cur;
+    uint8_t d = static_cast<uint8_t>(*cur - '0');
+    if (d <= 9 && cur < end) {
+        const uint8_t* limit = start + 19;
+        do {
+            val = val * 10 + d;
+            ++cur;
+            if (cur >= end) break;
+            d = static_cast<uint8_t>(*cur - '0');
+        } while (d <= 9 && cur < limit);
+        if (cur == limit && d <= 9 && cur < end) [[unlikely]] {
+            return sink.parse_number_full(start, end, cur);
+        }
+    }
+    if (cur < end && (*cur == '.' || (*cur | 0x20) == 'e')) [[unlikely]] {
+        return sink.parse_number_full(start, end, cur);
+    }
+    sink.emit_i64(-static_cast<int64_t>(val));
+    return true;
+}
+
+struct TapeSink {
+    TapeBuilder<false>& b;
+    uint32_t open_sp = 0;
+    uint32_t max_seen_depth_ = 0;
+
+    explicit TapeSink(TapeBuilder<false>& builder) : b(builder) {}
+
+    uint64_t open_object() noexcept {
+        const uint64_t idx = static_cast<uint64_t>(b.w - b.t);
+        b.on_object_begin();
+        if (++open_sp > max_seen_depth_) max_seen_depth_ = open_sp;
+        return idx;
+    }
+
+    void close_object(uint64_t /*open_idx*/, uint32_t /*member_count*/) noexcept {
+        --open_sp;
+        b.on_object_end();
+    }
+
+    void emit_empty_object() noexcept {
+        close_object(open_object(), 0);
+    }
+
+    uint64_t open_array() noexcept {
+        const uint64_t idx = static_cast<uint64_t>(b.w - b.t);
+        b.on_array_begin();
+        if (++open_sp > max_seen_depth_) max_seen_depth_ = open_sp;
+        return idx;
+    }
+
+    void close_array(uint64_t /*open_idx*/, uint32_t /*elem_count*/) noexcept {
+        --open_sp;
+        b.on_array_end();
+    }
+
+    void emit_empty_array() noexcept {
+        close_array(open_array(), 0);
+    }
+
+    uint32_t max_seen_depth() const noexcept { return max_seen_depth_; }
+
+    void emit_key(std::string_view ptr, bool escaped) noexcept {
+        b.on_key(ptr, escaped);
+    }
+
+    void emit_string(std::string_view ptr, bool escaped) noexcept {
+        b.on_string(ptr, escaped);
+    }
+
+    void emit_i64(int64_t v) noexcept {
+        b.on_int64(v, nullptr);
+    }
+
+    void emit_bool(bool v) noexcept {
+        b.on_bool(v);
+    }
+
+    void emit_null() noexcept {
+        b.on_null();
+    }
+
+    bool parse_number_full(const uint8_t* start, const uint8_t* end, const uint8_t*& cur) noexcept {
+        Number n;
+        Error e = parse_number(reinterpret_cast<const char*>(start), n);
+        if (HYPERJSON_UNLIKELY(e != Error::Ok)) return false;
+        const uint8_t* p = start;
+        while (p < end && *p != ',' && *p != '}' && *p != ']' && *p > ' ') ++p;
+        cur = p;
+        if (n.kind == NumKind::Int64) {
+            b.on_int64(n.i, reinterpret_cast<const char*>(start));
+        } else if (n.kind == NumKind::UInt64) {
+            b.on_uint64(n.u, reinterpret_cast<const char*>(start));
+        } else {
+            b.on_double(n.d, reinterpret_cast<const char*>(start));
+        }
+        return true;
+    }
+
+    bool parse_root_scalar(const uint8_t*& cur, const uint8_t* end) noexcept {
+        Number n;
+        Error e = parse_number(reinterpret_cast<const char*>(cur), n);
+        if (HYPERJSON_UNLIKELY(e != Error::Ok)) return false;
+        while (cur < end && *cur != ',' && *cur != '}' && *cur != ']' && *cur > ' ') ++cur;
+        if (n.kind == NumKind::Int64) {
+            b.on_int64(n.i, reinterpret_cast<const char*>(cur));
+        } else if (n.kind == NumKind::UInt64) {
+            b.on_uint64(n.u, reinterpret_cast<const char*>(cur));
+        } else {
+            b.on_double(n.d, reinterpret_cast<const char*>(cur));
+        }
+        return true;
+    }
+};
+template <typename Sink>
+[[gnu::always_inline]]
+inline bool parse_dom_single_pass(
+    const uint8_t* buf,
+    size_t len,
+    uint32_t max_depth,
+    Sink& sink,
+    size_t& err_offset,
+    Error& last_error
+) noexcept {
+    const uint8_t* cur = buf;
+    const uint8_t* const end = buf + len;
+    auto fail = [&](Error e, const uint8_t* at) noexcept -> bool {
+        err_offset = (at >= buf && at <= end) ? static_cast<size_t>(at - buf) : len;
+        last_error = e;
+        return false;
+    };
+    if (len == 0) return fail(Error::UnexpectedEnd, buf);
+    if (*cur <= ' ') cur = skip_ws_slow(cur, end);
+    if (cur >= end) return fail(Error::UnexpectedEnd, cur);
+
+    struct Frame { uint64_t open_and_kind; uint32_t count; };
+    Frame inline_stack[256];
+    Frame* stack = inline_stack;
+    std::unique_ptr<Frame[]> heap_stack;
+    if (max_depth > 256) [[unlikely]] {
+        heap_stack = std::make_unique<Frame[]>(max_depth);
+        stack = heap_stack.get();
+    }
+    uint32_t depth = 0;
+    uint64_t cur_open = 0;
+    uint32_t cur_count = 0;
+
+    if (*cur == '{') {
+        ++cur;
+        if (cur >= end) return fail(Error::UnexpectedEnd, cur);
+        if (*cur <= ' ') cur = skip_ws_slow(cur, end);
+        if (*cur == '}') {
+            if (max_depth == 0) return fail(Error::NestingTooDeep, cur);
+            ++cur;
+            sink.emit_empty_object();
+            goto root_done;
+        }
+        if (max_depth == 0) return fail(Error::NestingTooDeep, cur);
+        cur_open = sink.open_object();
+        cur_count = 0;
+        goto obj_key;
+    }
+    if (*cur == '[') {
+        ++cur;
+        if (cur >= end) return fail(Error::UnexpectedEnd, cur);
+        if (*cur <= ' ') cur = skip_ws_slow(cur, end);
+        if (*cur == ']') {
+            if (max_depth == 0) return fail(Error::NestingTooDeep, cur);
+            ++cur;
+            sink.emit_empty_array();
+            goto root_done;
+        }
+        if (max_depth == 0) return fail(Error::NestingTooDeep, cur);
+        cur_open = sink.open_array();
+        cur_count = 0;
+        goto arr_val;
+    }
+
+    if (!sink.parse_root_scalar(cur, end)) return fail(last_error, cur);
+    goto root_done;
+
+obj_key:
+    if (*cur <= ' ') cur = skip_ws_slow(cur, end);
+    if (*cur != '"') [[unlikely]] return fail(Error::InvalidSyntax, cur);
+    {
+        bool esc = false;
+        const uint8_t* kstart = cur + 1;
+        const uint8_t* kend = scan_string_fast(kstart, end, esc, last_error);
+        if (!kend) [[unlikely]] {
+            err_offset = static_cast<size_t>(kstart - buf);
+            return false;
+        }
+        sink.emit_key(std::string_view(reinterpret_cast<const char*>(kstart), static_cast<size_t>(kend - kstart)), esc);
+        cur = kend + 1;
+    }
+    if (*cur != ':') [[unlikely]] {
+        cur = skip_ws_slow(cur, end);
+        if (cur >= end || *cur != ':') [[unlikely]] return fail(Error::InvalidSyntax, cur);
+    }
+    ++cur;
+    if (*cur <= ' ') cur = skip_ws_slow(cur, end);
+    {
+        uint8_t c = *cur;
+        if (c == '"') {
+            bool esc = false;
+            const uint8_t* sstart = cur + 1;
+            const uint8_t* send = scan_string_fast(sstart, end, esc, last_error);
+            if (!send) {
+                err_offset = static_cast<size_t>(sstart - buf);
+                return false;
+            }
+            sink.emit_string(std::string_view(reinterpret_cast<const char*>(sstart), static_cast<size_t>(send - sstart)), esc);
+            cur = send + 1;
+            ++cur_count;
+            goto obj_after_val;
+        }
+        if (static_cast<uint8_t>(c - '0') <= 9 || c == '-') {
+            if (!parse_number_in_container(cur, end, sink)) [[unlikely]] return fail(last_error, cur);
+            ++cur_count;
+            goto obj_after_val;
+        }
+        if (c == '{') {
+            ++cur;
+            if (*cur <= ' ') cur = skip_ws_slow(cur, end);
+            if (*cur == '}') {
+                if (depth + 1 >= max_depth) [[unlikely]] return fail(Error::NestingTooDeep, cur);
+                ++cur;
+                sink.emit_empty_object();
+                ++cur_count;
+                goto obj_after_val;
+            }
+            if (depth + 1 >= max_depth) [[unlikely]] return fail(Error::NestingTooDeep, cur);
+            stack[depth++] = Frame{ (cur_open << 1) | 1ULL, cur_count + 1 };
+            cur_open = sink.open_object();
+            cur_count = 0;
+            goto obj_key;
+        }
+        if (c == '[') {
+            ++cur;
+            if (*cur <= ' ') cur = skip_ws_slow(cur, end);
+            if (*cur == ']') {
+                if (depth + 1 >= max_depth) [[unlikely]] return fail(Error::NestingTooDeep, cur);
+                ++cur;
+                sink.emit_empty_array();
+                ++cur_count;
+                goto obj_after_val;
+            }
+            if (depth + 1 >= max_depth) [[unlikely]] return fail(Error::NestingTooDeep, cur);
+            stack[depth++] = Frame{ (cur_open << 1) | 1ULL, cur_count + 1 };
+            cur_open = sink.open_array();
+            cur_count = 0;
+            goto arr_val;
+        }
+        if (c == 't') {
+            uint32_t w; std::memcpy(&w, cur, 4);
+            if (w != kTrueU32) [[unlikely]] return fail(Error::InvalidSyntax, cur);
+            cur += 4; sink.emit_bool(true); ++cur_count; goto obj_after_val;
+        }
+        if (c == 'f') {
+            uint32_t w; std::memcpy(&w, cur + 1, 4);
+            if (w != kAlseU32) [[unlikely]] return fail(Error::InvalidSyntax, cur);
+            cur += 5; sink.emit_bool(false); ++cur_count; goto obj_after_val;
+        }
+        if (c == 'n') {
+            uint32_t w; std::memcpy(&w, cur, 4);
+            if (w != kNullU32) [[unlikely]] return fail(Error::InvalidSyntax, cur);
+            cur += 4; sink.emit_null(); ++cur_count; goto obj_after_val;
+        }
+        return fail(Error::InvalidSyntax, cur);
+    }
+
+obj_after_val:
+    if (*cur == ',') { ++cur; goto obj_key; }
+    if (*cur == '}') {
+        ++cur;
+        if (cur > end) [[unlikely]] return fail(Error::InvalidSyntax, end);
+        sink.close_object(cur_open, cur_count);
+        if (depth == 0) goto root_done;
+        Frame f = stack[--depth];
+        cur_open = f.open_and_kind >> 1;
+        cur_count = f.count;
+        if (f.open_and_kind & 1ULL) goto obj_after_val;
+        goto arr_after_val;
+    }
+    cur = skip_ws_slow(cur, end);
+    if (cur >= end) [[unlikely]] return fail(Error::InvalidSyntax, end);
+    if (*cur == ',') { ++cur; goto obj_key; }
+    if (*cur == '}') {
+        ++cur;
+        sink.close_object(cur_open, cur_count);
+        if (depth == 0) goto root_done;
+        Frame f = stack[--depth];
+        cur_open = f.open_and_kind >> 1;
+        cur_count = f.count;
+        if (f.open_and_kind & 1ULL) goto obj_after_val;
+        goto arr_after_val;
+    }
+    return fail(Error::InvalidSyntax, cur);
+
+arr_val:
+    if (*cur <= ' ') cur = skip_ws_slow(cur, end);
+    {
+        uint8_t c = *cur;
+        if (c == '{') {
+            ++cur;
+            if (*cur <= ' ') cur = skip_ws_slow(cur, end);
+            if (*cur == '}') {
+                if (depth + 1 >= max_depth) [[unlikely]] return fail(Error::NestingTooDeep, cur);
+                ++cur;
+                sink.emit_empty_object();
+                ++cur_count;
+                goto arr_after_val;
+            }
+            if (depth + 1 >= max_depth) [[unlikely]] return fail(Error::NestingTooDeep, cur);
+            stack[depth++] = Frame{ (cur_open << 1), cur_count + 1 };
+            cur_open = sink.open_object();
+            cur_count = 0;
+            goto obj_key;
+        }
+        if (static_cast<uint8_t>(c - '0') <= 9 || c == '-') {
+            if (!parse_number_in_container(cur, end, sink)) [[unlikely]] return fail(last_error, cur);
+            ++cur_count;
+            goto arr_after_val;
+        }
+        if (c == '"') {
+            bool esc = false;
+            const uint8_t* sstart = cur + 1;
+            const uint8_t* send = scan_string_fast(sstart, end, esc, last_error);
+            if (!send) {
+                err_offset = static_cast<size_t>(sstart - buf);
+                return false;
+            }
+            sink.emit_string(std::string_view(reinterpret_cast<const char*>(sstart), static_cast<size_t>(send - sstart)), esc);
+            cur = send + 1;
+            ++cur_count;
+            goto arr_after_val;
+        }
+        if (c == '[') {
+            ++cur;
+            if (*cur <= ' ') cur = skip_ws_slow(cur, end);
+            if (*cur == ']') {
+                if (depth + 1 >= max_depth) [[unlikely]] return fail(Error::NestingTooDeep, cur);
+                ++cur;
+                sink.emit_empty_array();
+                ++cur_count;
+                goto arr_after_val;
+            }
+            if (depth + 1 >= max_depth) [[unlikely]] return fail(Error::NestingTooDeep, cur);
+            stack[depth++] = Frame{ (cur_open << 1), cur_count + 1 };
+            cur_open = sink.open_array();
+            cur_count = 0;
+            goto arr_val;
+        }
+        if (c == 't') {
+            uint32_t w; std::memcpy(&w, cur, 4);
+            if (w != kTrueU32) [[unlikely]] return fail(Error::InvalidSyntax, cur);
+            cur += 4; sink.emit_bool(true); ++cur_count; goto arr_after_val;
+        }
+        if (c == 'f') {
+            uint32_t w; std::memcpy(&w, cur + 1, 4);
+            if (w != kAlseU32) [[unlikely]] return fail(Error::InvalidSyntax, cur);
+            cur += 5; sink.emit_bool(false); ++cur_count; goto arr_after_val;
+        }
+        if (c == 'n') {
+            uint32_t w; std::memcpy(&w, cur, 4);
+            if (w != kNullU32) [[unlikely]] return fail(Error::InvalidSyntax, cur);
+            cur += 4; sink.emit_null(); ++cur_count; goto arr_after_val;
+        }
+        return fail(Error::InvalidSyntax, cur);
+    }
+
+arr_after_val:
+    if (*cur == ',') { ++cur; goto arr_val; }
+    if (*cur == ']') {
+        ++cur;
+        if (cur > end) [[unlikely]] return fail(Error::InvalidSyntax, end);
+        sink.close_array(cur_open, cur_count);
+        if (depth == 0) goto root_done;
+        Frame f = stack[--depth];
+        cur_open = f.open_and_kind >> 1;
+        cur_count = f.count;
+        if (f.open_and_kind & 1ULL) goto obj_after_val;
+        goto arr_after_val;
+    }
+    cur = skip_ws_slow(cur, end);
+    if (cur >= end) [[unlikely]] return fail(Error::InvalidSyntax, end);
+    if (*cur == ',') { ++cur; goto arr_val; }
+    if (*cur == ']') {
+        ++cur;
+        sink.close_array(cur_open, cur_count);
+        if (depth == 0) goto root_done;
+        Frame f = stack[--depth];
+        cur_open = f.open_and_kind >> 1;
+        cur_count = f.count;
+        if (f.open_and_kind & 1ULL) goto obj_after_val;
+        goto arr_after_val;
+    }
+    return fail(Error::InvalidSyntax, cur);
+
+root_done:
+    if (cur < end && *cur <= ' ') cur = skip_ws_slow(cur, end);
+    if (cur != end) [[unlikely]] return fail(Error::InvalidSyntax, cur);
+    return true;
+}
+
+} // namespace hyperjson::detail::sp
 template <bool Checked>
 inline Error Document::build_tape(const char* data, size_t len, const Options& opt) {
     TapeBuilder<Checked> b(*this, data, len, opt.max_depth);
-    if (b.err != Error::Ok) return b.err;
     Error e = detail::sax_run(data, len, b, opt);  // data is padded: a PaddedBuffer
     if (e == Error::Ok && b.err != Error::Ok) e = b.err;
     if (e != Error::Ok) return e;
@@ -528,7 +1221,44 @@ inline Error Document::build(const char* data, size_t len, const Options& opt) {
     base_ = data;
     input_len_ = len;
     constexpr size_t kUncheckedMax = HYPERJSON_DOM_UNCHECKED_MAX;  // beyond this the tape grows as it is written
-    const Error e = len <= kUncheckedMax ? build_tape<false>(data, len, opt) : build_tape<true>(data, len, opt);
+
+    // Single-pass pointer-driven DOM parser for strict mode (no lenient options): reads the bytes once
+    // with a cursor and writes the tape directly, with no Stage 1 masks. Off by default: measured against
+    // the staged parser it is about 2x slower on NEON (parse:canada/citm/twitter 0.5x) and mixed without
+    // SIMD (-DHYPERJSON_FORCE_SCALAR: faster on 6 of 10 corpora, slower on canada/citm/mesh).
+    // A root scalar - null, true, a string, a number - always takes the general path below.
+#if defined(HYPERJSON_SINGLE_PASS_DOM)
+    const char* first = data;
+    while (first < data + len && (*first == ' ' || *first == '\n' || *first == '\r' || *first == '\t')) ++first;
+    if (!opt.allow_comments && !opt.allow_trailing_commas && !opt.allow_nan_inf &&
+        !opt.allow_invalid_unicode && opt.validate_utf8 && len <= kUncheckedMax &&
+        first < data + len && (*first == '{' || *first == '[')) {
+        TapeBuilder<false> b(*this, data, len, opt.max_depth);
+        if (b.err != Error::Ok) return b.err;
+        detail::sp::TapeSink sink(b);
+        size_t err_offset = 0;
+        Error err = Error::Ok;
+        // A failure falls through to the general path below, which owns the error codes
+        // (the order in which it reports several problems is part of the contract).
+        if (detail::sp::parse_dom_single_pass(
+                reinterpret_cast<const uint8_t*>(data), len, opt.max_depth, sink,
+                err_offset, err) && b.ensure(1)) {
+            *b.w++ = detail::make_tag(detail::T_ROOT_END, 0);
+            b.t[0] |= static_cast<uint64_t>(b.w - b.t) - 1;
+            tape_ = b.t;
+            tape_n_ = static_cast<size_t>(b.w - b.t);
+            depth_ = sink.max_seen_depth();
+            b.t = nullptr;
+            if (has_lazy_) lazy_ = std::make_unique<Lazy>();
+            arena_.append(32, '\0');
+            return Error::Ok;
+        }
+        arena_.clear();   // whatever the attempt decoded
+    }
+#endif
+
+    const Error e = len <= kUncheckedMax ? build_tape<false>(data, len, opt)
+                                         : build_tape<true>(data, len, opt);
     if (e != Error::Ok) return e;
     if (has_lazy_) lazy_ = std::make_unique<Lazy>();
     arena_.append(32, '\0');  // slack so string copies may read a few bytes past a string's end

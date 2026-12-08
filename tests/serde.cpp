@@ -43,6 +43,15 @@ struct Flat {   // every member kind the flat reader takes
     std::optional<double> od;
 };
 HYPERJSON_FIELDS(Flat, u8, i32, u64, d, f, b, s, oi, os, od)
+struct Edge {   // the direct reader's cases: declaration order is i, u, b, s, note
+    int64_t i = -5;
+    uint64_t u = 7;
+    bool b = false;
+    std::string s;
+    std::optional<std::string> note;
+    bool operator==(const Edge&) const = default;
+};
+HYPERJSON_FIELDS(Edge, i, u, b, s, note)
 HYPERJSON_FIELDS(Tweet, id, text, score, tags, user, counts, rgb, reply_to, small)
 
 using namespace hyperjson;
@@ -249,6 +258,157 @@ int main() {
         }
         std::cout << "         (" << ok << " read, " << errs << " rejected, all identical)\n";
         assert(ok > 20000 && errs > 20000);
+    });
+
+    RUN_TEST("9. the direct flat reader: order, gaps, repeats, escapes, junk in skipped values, limits, truncation", {
+        // Every input goes through from_json (the direct reader, then the event reader on failure) and through the
+        // event reader alone: same error code, same members.
+        auto both = [](std::string_view j, const SerdeOptions& so = {}) {
+            Edge a, b;
+            const Error ea = from_json(j, a, {}, so);
+            const Error eb = detail::from_json_events(j, b, {}, so);
+            if (ea != eb || (ea == Error::Ok && !(a == b))) { std::fprintf(stderr, "differs: %.*s\n", int(j.size()), j.data()); std::abort(); }
+            if (eb == Error::Ok) {   // and the direct reader itself takes everything the event reader takes (it does not just fall back)
+                Edge c;
+                detail::InputGuard g(j.data(), j.size());
+                if (!detail::read_flat(c, reinterpret_cast<const uint8_t*>(g.data()), j.size(), so, 1024) || !(c == b)) { std::fprintf(stderr, "direct reader declined: %.*s\n", int(j.size()), j.data()); std::abort(); }
+            }
+            return std::pair{ea, a};
+        };
+        auto ok = [&](std::string_view j, const SerdeOptions& so = {}) { auto r = both(j, so); assert(r.first == Error::Ok); return r.second; };
+        auto bad = [&](std::string_view j, Error want = Error::Ok) {
+            auto r = both(j);
+            if (r.first == Error::Ok || (want != Error::Ok && r.first != want)) { std::fprintf(stderr, "expected %s, got %s: %.*s\n", error_name(want), error_name(r.first), int(j.size()), j.data()); std::abort(); }
+        };
+
+        // in order, out of order, gaps, unknown members anywhere, whitespace everywhere
+        { Edge e = ok(R"({"i":1,"u":2,"b":true,"s":"x","note":"n"})"); assert(e.i == 1 && e.u == 2 && e.b && e.s == "x" && e.note == "n"); }
+        { Edge e = ok(R"({"note":"n","s":"x","b":true,"u":2,"i":1})"); assert(e.i == 1 && e.u == 2 && e.b && e.s == "x" && e.note == "n"); }
+        { Edge e = ok(R"({"i":1,"zz":{"a":[1,{"b":null}]},"u":2,"yy":[],"b":true,"s":"x"})"); assert(e.u == 2 && e.s == "x" && !e.note); }
+        { Edge e = ok("{ \"i\" : 1 ,\n\t\"u\"\t:2 , \"b\" :true,\"s\":\"\",\"note\":null }"); assert(e.i == 1 && e.u == 2 && e.b && !e.note); }
+        { Edge e = ok(R"({})"); assert(e.i == -5 && e.u == 7); }                    // nothing present: members keep their values
+        { Edge e = ok(R"({"u":9})"); assert(e.i == -5 && e.u == 9); }
+        { Edge e = ok(R"({"i":1,"u":2,"b":true,"s":"x","extra":1})"); assert(e.s == "x"); }
+        // missing optionals and required members
+        assert(!ok(R"({"i":1,"u":2,"b":true,"s":"x"})").note);
+        { SerdeOptions so; so.require_all_fields = true;
+          ok(R"({"s":"x","b":true,"u":2,"i":1})", so);                                // note is optional
+          assert(both(R"({"i":1,"u":2,"b":true})", so).first == Error::KeyNotFound);
+          assert(both(R"({"i":1,"u":2,"b":true,"s":"x","note":null,"i":3})", so).first == Error::Ok); }
+        { SerdeOptions so; so.deny_unknown_fields = true;
+          assert(both(R"({"i":1,"x":2})", so).first == Error::KeyNotFound); ok(R"({"i":1,"s":"y"})", so); }
+        // duplicate keys: the last one wins, also after an out-of-order drop
+        assert(ok(R"({"i":1,"i":2})").i == 2);
+        assert(ok(R"({"i":1,"u":3,"i":2,"u":4})").u == 4);
+        assert(!ok(R"({"note":"a","note":null})").note && ok(R"({"note":null,"note":"a"})").note == "a");
+        assert(ok(R"({"s":"first","s":"second"})").s == "second");
+        // escaped keys and values
+        assert(ok(R"({"i":5,"s":"é\n😀","note":"q"})").i == 5);
+        assert(ok(R"({"s":"a\"b\\c\/d\b\f\n\r\tA"})").s == "a\"b\\c/d\b\f\n\r\tA");
+        assert(ok(R"({"i\u0000":1,"i":2})").i == 2);                           // a key that only starts like "i"
+        bad(R"({"s":"\ud83d"})"); bad(R"({"s":"\ude00"})"); bad(R"({"s":"\ud83dA"})"); bad(R"({"s":"\x"})"); bad(R"({"s":"\u12"})");
+        bad(R"({"\ud83d":1})");
+        // skipped (unknown) values are validated in full: invalid UTF-8, control characters, bad numbers, bad literals, bad nesting
+        bad("{\"i\":1,\"x\":{\"k\":[\"\xff\"]},\"u\":2}");
+        bad("{\"i\":1,\"x\":[\"\xc3(\"]}");
+        bad("{\"i\":1,\"x\":[\"\xe2\x82\"]}");
+        bad("{\"i\":1,\"x\":{\"\xc0\xaf\":1}}");
+        bad("{\"i\":1,\"x\":[\"\xed\xa0\x80\"]}");                                  // an encoded surrogate
+        bad("{\"i\":1,\"x\":{\"a\":\"\xf4\x90\x80\x80\"}}");                        // past U+10FFFF
+        bad("{\"i\":1,\"x\":[\"a\tb\"]}");
+        bad(R"({"i":1,"x":[01]})"); bad(R"({"i":1,"x":[1.]})"); bad(R"({"i":1,"x":[.5]})"); bad(R"({"i":1,"x":[-]})"); bad(R"({"i":1,"x":[1e]})");
+        bad(R"({"i":1,"x":[+1]})"); bad(R"({"i":1,"x":[tru]})"); bad(R"({"i":1,"x":[nul]})"); bad(R"({"i":1,"x":[truex]})");
+        bad(R"({"i":1,"x":[1e400]})", Error::NumberOverflow); bad(R"({"i":1,"x":[-1e400]})", Error::NumberOverflow);   // a double overflow is an error even when skipped
+        bad("{\"i\":1,\"x\":[1" + std::string(400, '0') + "]}", Error::NumberOverflow);
+        ok(R"({"i":1,"x":[1e-400,1E+2,0.5e1,-0,-0.0,0e0,123456789012345678901234567890]})");
+        bad(R"({"i":1,"x":[1 2]})"); bad(R"({"i":1,"x":{"a" 1}})"); bad(R"({"i":1,"x":{1:2}})"); bad(R"({"i":1,"x":[}]})"); bad(R"({"i":1,"x":{]})");
+        bad(R"({"i":1,"x":[1,2})"); bad(R"({"i":1,"x":{"a":1])"); bad(R"({"i":1,"x":"unterminated})");
+        // trailing commas and other punctuation errors
+        bad(R"({"i":1,})"); bad(R"({"i":1,"u":2,})"); bad(R"({,"i":1})"); bad(R"({"i":1,,"u":2})"); bad(R"({"i":1 "u":2})"); bad(R"({"i" 1})");
+        bad(R"({"i":1,"x":[1,]})"); bad(R"({"i":1,"x":{"a":1,}})"); bad(R"({"i":1,"x":[,1]})"); bad(R"({"x":[1,2,],"i":1})");
+        bad(R"({"i":,"u":2})"); bad(R"({"i":})"); bad(R"({"i":1}})"); bad(R"({"i":1} x)"); bad(R"({"i":1}{"i":2})"); bad(R"({)"); bad(""); bad("   ");
+        bad(R"([{"i":1},])"); bad(R"([,{"i":1}])"); bad(R"([{"i":1}{"i":2}])");
+        // integer limits
+        assert(ok(R"({"i":-9223372036854775808})").i == INT64_MIN);
+        assert(ok(R"({"i":9223372036854775807})").i == INT64_MAX);
+        assert(ok(R"({"u":18446744073709551615})").u == UINT64_MAX);
+        assert(ok(R"({"u":0,"i":0})").u == 0);
+        bad(R"({"i":-9223372036854775809})", Error::TypeMismatch);   // below INT64_MIN the tree holds a double
+        bad(R"({"i":9223372036854775808})", Error::NumberOverflow);
+        bad(R"({"i":18446744073709551615})", Error::NumberOverflow);
+        bad(R"({"u":18446744073709551616})", Error::TypeMismatch);   // above UINT64_MAX it is a double
+        bad(R"({"u":-1})", Error::NumberOverflow);
+        bad(R"({"u":99999999999999999999999})");
+        bad(R"({"i":-0})", Error::TypeMismatch); bad(R"({"i":1.0})", Error::TypeMismatch); bad(R"({"i":1e2})", Error::TypeMismatch);
+        bad(R"({"i":01})"); bad(R"({"i":-})"); bad(R"({"i":"1"})", Error::TypeMismatch); bad(R"({"b":1})", Error::TypeMismatch); bad(R"({"s":null})", Error::TypeMismatch);
+        // a vector of structs, and where the text ends
+        {
+            std::vector<Edge> v;
+            assert(from_json(R"([{"i":1},{"u":2,"i":3,"s":"a"}, {} ,{"note":"n"}])", v) == Error::Ok && v.size() == 4 && v[1].i == 3 && v[3].note == "n");
+            assert(from_json("[]", v) == Error::Ok && v.empty());
+            assert(from_json(" [ ] ", v) == Error::Ok && v.empty());
+            assert(from_json(R"([1])", v) != Error::Ok && from_json(R"({"i":1})", v) != Error::Ok && from_json(R"([{"i":1}] x)", v) != Error::Ok);
+            std::vector<Edge> w;   // the vector is rebuilt from scratch each time
+            for (int k = 0; k < 3; ++k) assert(from_json(R"([{"i":7},{"i":8}])", w) == Error::Ok && w.size() == 2);
+        }
+        // truncation: the bytes after the view are junk that looks like closers; no prefix may read them as part of the document
+        {
+            const std::string docs[] = {R"({"i":1,"u":2,"b":true,"s":"x\n","note":null,"z":[1,{"a":2}]})", R"({"z":{"a":[1,2]},"i":-1,"s":"é"})",
+                                        R"([{"i":1,"s":"a"},{"u":2,"zz":[3]},{"note":"q"}])", R"([ { "i" : 1 } , { "s" : "a" } ])"};
+            size_t checked = 0;
+            for (const std::string& d : docs) {
+                const bool vec = d[0] == '[';
+                const std::string buf = d + std::string(128, '}') + std::string(128, ']');   // readable junk after every prefix
+                for (size_t n = 0; n <= d.size(); ++n) {
+                    const std::string_view j(buf.data(), n);
+                    Error ea, eb;
+                    if (vec) { std::vector<Edge> a, b; ea = from_json(j, a); eb = detail::from_json_events(j, b, {}, {}); assert(ea != Error::Ok || a == b); }
+                    else { Edge a, b; ea = from_json(j, a); eb = detail::from_json_events(j, b, {}, {}); assert(ea != Error::Ok || a == b); }
+                    assert(ea == eb);
+                    assert((ea == Error::Ok) == (n == d.size()));
+                    ++checked;
+                }
+            }
+            assert(checked > 150);
+        }
+        // nesting: skipped containers obey Options::max_depth like the event reader
+        for (size_t depth : {size_t(1), size_t(2), size_t(3), size_t(50), size_t(1024), size_t(1025), size_t(5000)}) {
+            std::string j = R"({"i":1,"x":)" + std::string(depth, '[') + std::string(depth, ']') + "}";
+            for (size_t md : {size_t(1), size_t(2), size_t(10), size_t(1024), size_t(100000)}) {
+                Options o; o.max_depth = md;
+                Edge a, b;
+                assert(from_json(j, a, o) == detail::from_json_events(j, b, o, {}));
+            }
+        }
+        // generated in-order and shuffled documents against the event reader
+        {
+            uint64_t st = 0x2545F4914F6CDD1DULL;
+            auto rnd = [&](size_t n) { st ^= st << 13; st ^= st >> 7; st ^= st << 17; return static_cast<size_t>(st % n); };
+            const std::string members[] = {R"("i":-12)", R"("u":340)", R"("b":false)", R"("s":"hello wörld")", R"("note":"n")", R"("note":null)", R"("junk":{"a":[1,2,{"b":"c"}]})"};
+            for (int it = 0; it < 20000; ++it) {
+                std::string j = rnd(2) ? "[" : "";
+                const bool vec = !j.empty();
+                for (size_t e = 0, ne = vec ? 1 + rnd(3) : 1; e < ne; ++e) {
+                    if (e) j += ',';
+                    j += '{';
+                    size_t order[7] = {0, 1, 2, 3, 4, 6, 5};   // note, then junk, usually in order
+                    if (rnd(3) == 0) for (size_t k = 6; k > 0; --k) std::swap(order[k], order[rnd(k + 1)]);
+                    bool first = true;
+                    for (size_t k = 0; k < 7; ++k) if (rnd(5)) { if (!first) j += ','; first = false; j += members[order[k]]; }
+                    j += '}';
+                }
+                if (vec) j += ']';
+                if (rnd(10) == 0) j.erase(rnd(j.size()), 1);
+                if (vec) { std::vector<Edge> a, b; assert(from_json(j, a) == detail::from_json_events(j, b, {}, {})); }
+                else {
+                    Edge a, b, c;
+                    const Error ea = from_json(j, a);
+                    assert(ea == detail::from_json_events(j, b, {}, {}) && (ea != Error::Ok || a == b));
+                    detail::InputGuard g(j.data(), j.size());
+                    assert((ea == Error::Ok) == detail::read_flat(c, reinterpret_cast<const uint8_t*>(g.data()), j.size(), {}, 1024));
+                }
+            }
+        }
     });
 
     std::cout << "\nALL " << g_passed << " TESTS PASSED!\n";
