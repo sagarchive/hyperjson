@@ -1743,9 +1743,14 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
             // are written right here instead of through put_scalar's second switch).
             switch (vt) {
                 case T_INT: p = write_i64(static_cast<int64_t>(vw << 8) >> 8, p); j = vi + 1; continue;
-                case T_NULL: std::memcpy(p, "null", 4); p += 4; j = vi + 1; continue;
-                case T_TRUE: std::memcpy(p, "true", 4); p += 4; j = vi + 1; continue;
-                case T_FALSE: std::memcpy(p, "false", 5); p += 5; j = vi + 1; continue;
+                case T_NULL: case T_FALSE: case T_TRUE: {   // one case for the three: which of them it is selects data, not a branch (a random true/false would mispredict)
+                    static constexpr char kLit[3][8] = {{'n', 'u', 'l', 'l'}, {'f', 'a', 'l', 's', 'e'}, {'t', 'r', 'u', 'e'}};
+                    static constexpr uint8_t kLen[3] = {4, 5, 4};
+                    std::memcpy(p, kLit[vt], 8);
+                    p += kLen[vt];
+                    j = vi + 1;
+                    continue;
+                }
                 case T_STR:
                     if (HYPERJSON_LIKELY(plain)) {
                         *p++ = '"';
