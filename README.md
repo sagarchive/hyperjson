@@ -180,24 +180,25 @@ twitter.json (1.80×), update-center.json (1.67×), citm_catalog.json (1.47×), 
 (1.43×), canada.json (1.33×) and tiny_objects.json (1.11×).
 
 **Level** (within measurement noise of yyjson): building a tree from twitter.json, canada.json,
-citm_catalog.json, mesh.json and records.json (0.99×); serializing citm_catalog.json, canada.json
+citm_catalog.json, mesh.json and records.json (0.96×); serializing citm_catalog.json, canada.json
 (both 1.00×) and tiny_objects.json (1.06×).
 
 **Behind**
 
 | Workload | hyperjson / yyjson |
 | --- | ---: |
-| Build a tree, tiny_objects.json (`{"a":0}` repeated) | 0.91× |
+| Build a tree, tiny_objects.json (`{"a":0}` repeated) | 0.89× |
 | Serialize, records.json | 0.89× |
 | Pretty-print, records.json / mesh.json | 0.94× / 0.96× |
-| Portable build (`-DHYPERJSON_FORCE_SCALAR`), building a tree (ahead on gsoc-2018.json, 1.10×, and strings_escape_heavy.json, 1.18×; records.json 0.97×, tiny_objects.json 0.82×) | 0.58× to 0.78× on the other seven |
-| Portable build, serializing records.json / mesh.json / canada.json | 0.87× to 0.96× |
+| Portable build (`-DHYPERJSON_FORCE_SCALAR`), building a tree from twitter.json / github_events.json / update-center.json / citm_catalog.json / tiny_objects.json (ahead on gsoc-2018.json 1.33×, canada.json 1.17×, mesh.json 1.13×, strings_escape_heavy.json 1.22×; records.json level at 1.02×) | 0.67× / 0.82× / 0.96× / 0.91× / 0.90× |
+| Portable build, serializing records.json / mesh.json / canada.json | 0.87× / 0.95× / 0.87× |
 
 SIMD makes each input byte cheaper than in yyjson and each token (key, number, bracket) somewhat
 dearer. Documents whose strings average more than about 7 to 10 bytes come out ahead; documents
 made of tiny tokens do not. For compact documents of short tokens the tree builder switches to a
 single-pass parser that skips the SIMD stage; it hands the document to the staged parser when its
-slow-path cost grows, so other shapes are unaffected.
+slow-path cost grows, so other shapes are unaffected. Without SIMD it never hands over, since
+the staged parser is the slower one there, and it reads numbers and non-ASCII strings in 8-byte words.
 
 x86-64 throughput is not reported: GitHub's runners are too noisy for paired measurements.
 

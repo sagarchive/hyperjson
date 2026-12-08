@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <random>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -485,6 +486,34 @@ int main(int argc, char** argv) {
             for (size_t md : {size_t(1), size_t(2), depth - 1, depth, depth + 1, size_t(1024)}) agree(j, md);
             agree(std::string(depth, '[') + std::string(depth, ']'), depth);
             agree(std::string(depth, '[') + std::string(depth, ']'), depth - 1 > 0 ? depth - 1 : 1);
+        }
+        // numbers around the widths the no-SIMD builder reads in words: 7 to 20 digit integers, 7 to 17 fraction digits, either sign,
+        // every neighbour of a number (end of text, space, comma, bracket) and the 64-bit limits
+        {
+            std::mt19937_64 rng(77);
+            const char* ends[] = {"]", ",1]", " ]", "\n]", ",\"a\"]", "e1]", "E+2]", ".5]", "x]"};
+            for (int i = 0; i < 6000; ++i) {
+                std::string n = rng() % 2 ? "-" : "";
+                const int ni = 1 + static_cast<int>(rng() % 20);   // integer digits
+                for (int k = 0; k < ni; ++k) n += static_cast<char>((k == 0 && ni > 1 ? '1' + rng() % 9 : '0' + rng() % 10));
+                if (rng() % 3) {
+                    n += '.';
+                    const int nf = 1 + static_cast<int>(rng() % 18);
+                    for (int k = 0; k < nf; ++k) n += static_cast<char>('0' + rng() % 10);
+                }
+                agree("[" + n + ends[rng() % 9]);
+                agree("{\"k\":" + n + (rng() % 2 ? "}" : ",\"z\":0}"));
+            }
+            for (const char* n : {"9223372036854775807", "9223372036854775808", "-9223372036854775808", "-9223372036854775809", "18446744073709551615",
+                                  "18446744073709551616", "99999999999999999999", "1234567890123456789", "12345678", "1234567", "123456789012345",
+                                  "1234567890123456", "12345678901234567", "123456789012345678", "0.00000000", "0.000000000000000", "1.00000000",
+                                  "999.999999999999999", "999.9999999999999", "1000.12345678", "0.1234567890123456", "123.12345678e5", "-0.00000000",
+                                  "5e-324", "1.7976931348623157e308", "0.12345678901234567890"})
+                for (const char* t : {"[%s]", "[1,%s]", "{\"a\":%s}", "[%s,2]", "[ %s ]"}) {
+                    char buf[160];
+                    std::snprintf(buf, sizeof buf, t, n);
+                    agree(buf);
+                }
         }
         // a string that needs the two-word form, and keys / values with escapes
         agree("[\"" + std::string((1u << 20) + 5, 'x') + "\",1]");

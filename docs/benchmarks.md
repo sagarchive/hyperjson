@@ -36,27 +36,27 @@ Apple M5, Apple Clang, SIMD build unless stated. Above 1.0 hyperjson is faster.
 
 | Workload | hyperjson / yyjson | No-SIMD build |
 | --- | ---: | ---: |
-| Build a tree, canada | 0.98× | 0.66× |
-| Build a tree, citm_catalog | 1.00× | 0.78× |
-| Build a tree, github_events | 1.14× | 0.65× |
-| Build a tree, gsoc-2018 | 1.47× | 1.10× |
-| Build a tree, mesh | 1.03× | 0.62× |
-| Build a tree, records | 0.99× | 0.97× |
-| Build a tree, strings_escape_heavy | 3.49× | 1.18× |
-| Build a tree, tiny_objects | 0.91× | 0.82× |
-| Build a tree, twitter | 1.03× | 0.58× |
-| Build a tree, update-center | 1.13× | 0.65× |
+| Build a tree, canada | 0.98× | 1.17× |
+| Build a tree, citm_catalog | 1.00× | 0.91× |
+| Build a tree, github_events | 1.14× | 0.82× |
+| Build a tree, gsoc-2018 | 1.47× | 1.33× |
+| Build a tree, mesh | 0.99× | 1.13× |
+| Build a tree, records | 0.96× | 1.02× |
+| Build a tree, strings_escape_heavy | 3.57× | 1.22× |
+| Build a tree, tiny_objects | 0.89× | 0.90× |
+| Build a tree, twitter | 1.02× | 0.67× |
+| Build a tree, update-center | 1.14× | 0.96× |
 | Serialize a tree, canada | 1.00× | 0.87× |
-| Serialize a tree, citm_catalog | 1.00× | 1.05× |
-| Serialize a tree, github_events | 1.17× | 1.23× |
-| Serialize a tree, gsoc-2018 | 2.04× | 1.41× |
-| Serialize a tree, mesh | 1.10× | 0.96× |
+| Serialize a tree, citm_catalog | 1.04× | 1.00× |
+| Serialize a tree, github_events | 1.24× | 1.15× |
+| Serialize a tree, gsoc-2018 | 2.02× | 1.43× |
+| Serialize a tree, mesh | 1.11× | 0.95× |
 | Serialize a tree, records | 0.89× | 0.87× |
-| Serialize a tree, strings_escape_heavy | 1.45× | 1.59× |
-| Serialize a tree, tiny_objects | 1.06× | 1.10× |
-| Serialize a tree, twitter | 1.30× | 1.24× |
-| Serialize a tree, update-center | 1.31× | 1.30× |
-| Struct mapping, user_records | 1.09× | 1.23× |
+| Serialize a tree, strings_escape_heavy | 1.47× | 1.60× |
+| Serialize a tree, tiny_objects | 1.12× | 1.05× |
+| Serialize a tree, twitter | 1.28× | 1.26× |
+| Serialize a tree, update-center | 1.34× | 1.25× |
+| Struct mapping, user_records | 1.10× | 1.25× |
 
 Files are described in `bench/gen_corpora.py` (generated) and `make fetch-real` (real-world).
 

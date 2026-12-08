@@ -672,6 +672,28 @@ inline const uint8_t* scan_string_slow(const uint8_t* p, const uint8_t* end, boo
     while (p < end) {
         uint8_t c = *p;
         if (c == '"') return p;
+#if !HYPERJSON_HAS_SIMD
+        if (c >= 0x20 && c < 0x80 && c != '\\') {   // plain ASCII: eight bytes at a time while none of them ends the run
+            ++p;
+            if constexpr (std::endian::native == std::endian::little) {
+                while (p + 8 <= end) {
+                    uint64_t x;
+                    std::memcpy(&x, p, 8);
+                    const uint64_t q = x ^ 0x2222222222222222ULL, b = x ^ 0x5C5C5C5C5C5C5C5CULL;
+                    if ((((x - 0x2020202020202020ULL) & ~x) | ((q - 0x0101010101010101ULL) & ~q) | ((b - 0x0101010101010101ULL) & ~b) | x) & 0x8080808080808080ULL) break;
+                    p += 8;
+                }
+            }
+            continue;
+        }
+        if (c >= 0xE1 && c <= 0xEF && c != 0xED && p + 4 <= end) {     // a three-byte character (CJK), the common case
+            uint32_t w;
+            std::memcpy(&w, p, 4);
+            if constexpr (std::endian::native == std::endian::little) {
+                if ((w & 0x00C0C000u) == 0x00808000u) { p += 3; continue; }
+            }
+        }
+#endif
         if (c == '\\') {
             has_escape = true;
             if (++p >= end) { err = Error::UnclosedString; return nullptr; }
@@ -764,6 +786,27 @@ inline const uint8_t* number_end(const uint8_t* p) noexcept {
     }
 }
 
+// A fraction of 8 to 15 digits after an integer part below 1000 (a coordinate: -65.613616999999977), read as
+// one fixed 16-digit window with two 8-byte words: with W = int * 10^16 + the digits padded with zeros on the
+// right, the token is exactly W * 10^-16, so Eisel-Lemire runs with a constant exponent and no branch depends
+// on how many digits there are. f = the first fraction digit, whose 8 digits are known to be digits. Returns
+// the byte after the token, or nullptr when the form is something else (16 or more digits, an exponent, junk).
+[[gnu::always_inline]]
+inline const uint8_t* decimal_window(const uint8_t* f, uint64_t ival, bool neg, double& out) noexcept {
+    const uint64_t a = load_le64(f), b = load_le64(f + 8);
+    const uint64_t nb = ((b + 0x4646464646464646ULL) | (b - 0x3030303030303030ULL)) & 0x8080808080808080ULL;
+    if (HYPERJSON_UNLIKELY(nb == 0)) return nullptr;                       // 16 or more digits
+    const unsigned lb = ctz64(nb) >> 3;                                    // digits in the second word
+    const unsigned L = 8 + lb;
+    if (HYPERJSON_UNLIKELY(!ends_number(static_cast<char>(f[L])))) return nullptr;
+    const uint64_t kept = lb == 0 ? 0 : (1ULL << (8 * lb)) - 1;
+    const uint64_t bd = (b & kept) | (0x3030303030303030ULL & ~kept);
+    const uint64_t W = ival * 10000000000000000ULL + parse_8_digits_swar(a) * 100000000ULL + parse_8_digits_swar(bd);
+    if (HYPERJSON_UNLIKELY(W == 0)) { out = neg ? -0.0 : 0.0; return f + L; }
+    if (HYPERJSON_UNLIKELY(!eisel_lemire(W, -16, neg, out))) return nullptr;
+    return f + L;
+}
+
 } // namespace hyperjson::detail::sp
 
 // ---------------------------------------------------------------------------------------
@@ -820,6 +863,7 @@ inline bool parse(TapeBuilder<false>& b, const uint8_t* const buf, const size_t 
     auto slow = [&](size_t cost) HYPERJSON_LAMBDA_INLINE -> bool {
         debt += cost;
         const size_t seen = static_cast<size_t>(cur - buf);
+        if constexpr (!HYPERJSON_HAS_SIMD) { (void)seen; return true; }   // without SIMD the staged parser is the slower one on every shape
         return !(seen >= 1024 && debt * 3 > seen);
     };
 
@@ -894,6 +938,9 @@ inline bool parse(TapeBuilder<false>& b, const uint8_t* const buf, const size_t 
     };
     auto skip_ws = [&]() HYPERJSON_LAMBDA_INLINE -> bool {
         if (HYPERJSON_UNLIKELY(*cur <= ' ')) {
+#if !HYPERJSON_HAS_SIMD
+            if (cur[1] > ' ' && sp::is_ws(*cur)) { ++cur; return true; }   // a single space (": ") or newline: no call
+#endif
             const uint8_t* const before = cur;
             cur = sp::skip_ws_slow(cur, end);
             return cur >= end || slow(16 + 6 * static_cast<size_t>(cur - before));   // (the end of the text is not whitespace to be paid for)
@@ -929,7 +976,34 @@ value:   // cur at the first byte of a value
         } else if (d <= 9) {
             const uint8_t* const lim = cur + 6;                 // up to 7 integer digits
             do { val = val * 10 + d; ++cur; d = static_cast<uint8_t>(*cur - '0'); } while (d <= 9 && cur < lim);
-            if (d <= 9) goto number_full;
+            if (d <= 9) {
+#if !HYPERJSON_HAS_SIMD   // 8 to 19 digits: up to three 8-byte words (SIMD builds read those in parse_number)
+                const uint8_t* const ds = cur - 7;
+                const uint64_t b2 = load_le64(ds + 8);
+                const uint64_t nb = ((b2 + 0x4646464646464646ULL) | (b2 - 0x3030303030303030ULL)) & 0x8080808080808080ULL;
+                uint64_t mag = parse_8_digits_swar(load_le64(ds));
+                const uint8_t* e;
+                if (HYPERJSON_LIKELY(nb != 0)) {
+                    const unsigned lb = ctz64(nb) >> 3;
+                    if (lb) mag = mag * POW10_U64[lb] + chunk_value(b2, lb);
+                    e = ds + 8 + lb;
+                } else {
+                    const uint64_t c2 = load_le64(ds + 16);
+                    const uint64_t nc = ((c2 + 0x4646464646464646ULL) | (c2 - 0x3030303030303030ULL)) & 0x8080808080808080ULL;
+                    const unsigned lc = nc ? ctz64(nc) >> 3 : 8;
+                    if (lc > 3) goto number_full;                  // 20 digits or more: maybe a uint64
+                    mag = mag * 100000000ULL + parse_8_digits_swar(b2);
+                    if (lc) mag = mag * POW10_U64[lc] + chunk_value(c2, lc);
+                    e = ds + 16 + lc;
+                }
+                if (HYPERJSON_LIKELY(ends_number(static_cast<char>(*e)) && mag <= (neg ? 1ULL << 63 : static_cast<uint64_t>(INT64_MAX)))) {
+                    put_int(neg ? static_cast<int64_t>(0 - mag) : static_cast<int64_t>(mag));
+                    cur = e;
+                    goto after_value;
+                }
+#endif
+                goto number_full;
+            }
         }
         if (*cur != '.') {
             if (HYPERJSON_UNLIKELY((*cur | 0x20) == 'e' || (neg && val == 0))) goto number_full;   // an exponent; "-0" is a double
@@ -945,7 +1019,22 @@ value:   // cur at the first byte of a value
             uint64_t fr = 0;
             const uint8_t* const flim = fs + 7;
             do { fr = fr * 10 + d; ++cur; d = static_cast<uint8_t>(*cur - '0'); } while (d <= 9 && cur < flim);
-            if (HYPERJSON_UNLIKELY(d <= 9 || (*cur | 0x20) == 'e')) goto number_full;
+            if (HYPERJSON_UNLIKELY(d <= 9)) {
+#if !HYPERJSON_HAS_SIMD   // eight or more fraction digits: one fixed window (SIMD builds read those in parse_number)
+                double v;
+                if (val < 1000) {
+                    if (const uint8_t* const e = sp::decimal_window(fs, val, neg, v)) {
+                        cur = e;
+                        ++cnt;
+                        *w++ = detail::make_tag(detail::T_DOUBLE, static_cast<uint64_t>(start - buf) & detail::kOffMask);
+                        std::memcpy(w++, &v, 8);
+                        goto after_value;
+                    }
+                }
+#endif
+                goto number_full;
+            }
+            if (HYPERJSON_UNLIKELY((*cur | 0x20) == 'e')) goto number_full;
             const unsigned nf = static_cast<unsigned>(cur - fs);
             const double v = clinger(val * POW10_U64[nf] + fr, nf, neg);
             ++cnt;
