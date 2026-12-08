@@ -180,18 +180,17 @@ twitter.json (1.80×), update-center.json (1.67×), citm_catalog.json (1.47×), 
 (1.43×), canada.json (1.33×) and tiny_objects.json (1.11×).
 
 **Level** (within measurement noise of yyjson): building a tree from twitter.json, canada.json,
-citm_catalog.json, mesh.json and records.json (0.97×); serializing citm_catalog.json, canada.json
-and tiny_objects.json (1.02×, 1.02×, 1.03×).
+citm_catalog.json, mesh.json and records.json (0.97×); serializing citm_catalog.json, canada.json,
+tiny_objects.json and records.json (1.04×, 1.02×, 1.04×, 0.98×).
 
 **Behind**
 
 | Workload | hyperjson / yyjson |
 | --- | ---: |
 | Build a tree, tiny_objects.json (`{"a":0}` repeated) | 0.91× |
-| Serialize, records.json | 0.93× |
 | Pretty-print, records.json / mesh.json | 0.94× / 0.96× |
 | Portable build (`-DHYPERJSON_FORCE_SCALAR`), building a tree from twitter.json / update-center.json / github_events.json / tiny_objects.json (ahead on citm_catalog.json 1.18×, gsoc-2018.json 1.39×, canada.json 1.19×, mesh.json 1.10×, strings_escape_heavy.json 1.24×; records.json level at 1.02×) | 0.87× / 0.96× / 0.98× / 0.84× |
-| Portable build, serializing records.json / canada.json (mesh.json is ahead at 1.12×) | 0.92× / 0.89× |
+| Portable build, serializing records.json / canada.json (mesh.json is ahead at 1.11×) | 0.94× / 0.89× |
 
 SIMD makes each input byte cheaper than in yyjson and each token (key, number, bracket) somewhat
 dearer. Documents whose strings average more than about 7 to 10 bytes come out ahead; documents

@@ -625,7 +625,7 @@ int main(int argc, char** argv) {
                 default: {
                     std::string o = "{";
                     const int n = static_cast<int>(rng() % 5);
-                    for (int i = 0; i < n; ++i) o += (i ? "," : "") + std::string("\"k") + std::to_string(i) + "\":" + gen(depth + 1);
+                    for (int i = 0; i < n; ++i) o += (i ? "," : "") + std::string("\"k") + std::string(rng() % 20, static_cast<char>('a' + rng() % 26)) + std::to_string(i) + "\":" + gen(depth + 1);
                     return o + "}";
                 }
             }
@@ -638,6 +638,13 @@ int main(int argc, char** argv) {
             ++n;
             const std::string w = d.root().to_string();
             if (w != j) { std::fprintf(stderr, "write differs:\n in  %s\n out %s\n", j.c_str(), w.c_str()); std::abort(); }
+            {   // the same tree from text with spaces and newlines around the colons and commas: keys then are not followed by a colon directly
+                std::string sp;
+                for (char c : j) { if (c == ':') sp += (i % 2 ? " : " : ": "); else if (c == ',') sp += ",\n"; else sp += c; }
+                Document ds;
+                assert(ds.parse(sp) == Error::Ok);
+                if (ds.root().to_string() != j) { std::fprintf(stderr, "write differs (spaced):\n in  %s\n out %s\n", sp.c_str(), ds.root().to_string().c_str()); std::abort(); }
+            }
             WriteOptions pretty;
             pretty.indent = 2;
             Document back;   // the indented text reads back to the same tree

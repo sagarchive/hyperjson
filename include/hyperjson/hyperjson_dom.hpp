@@ -1770,10 +1770,20 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
             first = false;
             if (Pretty) put_newline(depth);
             if (obj) {
+                if constexpr (!Pretty) {
+                    // In compact input the key's text, both quotes and the colon are contiguous: one copy of them all.
+                    const char* const kp = base + (kw & kOffMask);
+                    const size_t kn = static_cast<size_t>((kw >> 36) & 0xFFFFF);
+                    if (HYPERJSON_LIKELY(plain && tag_of(kw) == T_STR && kn <= 13 && kp[kn + 1] == ':')) {
+                        p = copy_bytes(p, kp - 1, kn + 3);
+                        goto key_done;
+                    }
+                }
                 put_string_w(j, kw);
                 *p++ = ':';
                 if (Pretty) *p++ = ' ';
             }
+          key_done:;
             // One dispatch on the value's tag, with the word already loaded (the common kinds
             // are written right here instead of through put_scalar's second switch).
             switch (vt) {
