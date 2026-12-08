@@ -610,7 +610,7 @@ inline const uint8_t* scan_string_fast(const uint8_t* p, const uint8_t* end, boo
         );
         uint32_t mask = static_cast<uint32_t>(_mm_movemask_epi8(sp));
         if (mask != 0) [[likely]] {
-            const uint8_t* hit = p + countr_zero(mask);
+            const uint8_t* hit = p + ctz64(mask);
             if (hit < end && *hit == '"') [[likely]] return hit;
             if (*hit < 0x20) { err = Error::UnescapedControlChar; return nullptr; }
             return scan_string_slow(hit, end, has_escape, err);

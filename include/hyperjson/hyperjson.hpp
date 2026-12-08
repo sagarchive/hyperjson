@@ -3439,9 +3439,11 @@ Error sax_run(const char* d, size_t len, V& vis, const Options& opt) noexcept {
     };
     // Does the string between the quotes at open and close contain a backslash?
     auto has_escape = [&](size_t open, size_t close) HYPERJSON_LAMBDA_INLINE -> bool {
-        uint64_t m = cur_bs & ((1ULL << (close - base)) - 1);  // before the closing quote
-        if (open >= base) m &= ~((2ULL << (open - base)) - 1);  // after the opening quote
-        return m != 0 || (open < base && cur_last > static_cast<int64_t>(open));
+        // Branch-free (strings cross a 64-byte block one time in several, backslashes come in clumps: both mispredict).
+        // cur_last is a backslash before this block, so cur_last > open also implies open < base.
+        const uint64_t before_close = (1ULL << (close - base)) - 1;
+        const uint64_t after_open = open >= base ? ~((2ULL << (open - base)) - 1) : ~0ULL;
+        return ((cur_bs & before_close & after_open) != 0) | (cur_last > static_cast<int64_t>(open));
     };
 #define HYPERJSON_NEXT_EVENT(out)                                               \
     do {                                                                       \
