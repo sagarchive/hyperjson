@@ -198,6 +198,21 @@ HYPERJSON_INLINE unsigned digit_count(uint64_t v) noexcept {
 // Two ASCII digits of n < 100 (a table lookup, no arithmetic).
 HYPERJSON_INLINE void put_pair(char* out, uint32_t n) noexcept { std::memcpy(out, DIGITS2 + 2 * n, 2); }
 
+// The two digits of n < 100 with the first dropped when lz is 1 (a leading zero), the rest of the 2 bytes undefined: they are
+// taken from the constant table and shifted in a register. (Writing the pair and moving it back one byte read bytes that were
+// just stored, with an access that straddles that store: x86 cannot forward that and stalls, about a dozen cycles per number.)
+HYPERJSON_INLINE void put_pair_trim(char* out, uint32_t n, uint32_t lz) noexcept {
+#if HYPERJSON_LITTLE_ENDIAN
+    uint16_t t;
+    std::memcpy(&t, DIGITS2 + 2 * n, 2);
+    t = static_cast<uint16_t>(t >> (8 * lz));
+    std::memcpy(out, &t, 2);
+#else
+    put_pair(out, n);
+    std::memmove(out, out + lz, 2);
+#endif
+}
+
 // Exactly eight digits of v < 10^8 (leading zeros included): independent pair lookups.
 HYPERJSON_INLINE char* put_8(uint32_t v, char* out) noexcept {
     const uint32_t hi = static_cast<uint32_t>((static_cast<uint64_t>(v) * 109951163ULL) >> 40);  // v / 10000
@@ -212,14 +227,12 @@ HYPERJSON_INLINE char* put_8(uint32_t v, char* out) noexcept {
 HYPERJSON_INLINE char* put_1_8(uint32_t v, char* out) noexcept {
     if (v < 100) {
         const uint32_t lz = v < 10;
-        put_pair(out, v);
-        std::memmove(out, out + lz, 2);  // drop the leading zero (a fixed 2-byte move)
+        put_pair_trim(out, v, lz);  // drops the leading zero
         return out + 2 - lz;
     }
     if (v < 10000) {
         const uint32_t a = (v * 5243) >> 19, lz = a < 10;
-        put_pair(out, a);
-        std::memmove(out, out + lz, 2);
+        put_pair_trim(out, a, lz);
         out += 2 - lz;
         put_pair(out, v - a * 100);
         return out + 2;
@@ -227,16 +240,14 @@ HYPERJSON_INLINE char* put_1_8(uint32_t v, char* out) noexcept {
     if (v < 1000000) {
         const uint32_t a = static_cast<uint32_t>((static_cast<uint64_t>(v) * 429497ULL) >> 32), r = v - a * 10000;  // v / 10000
         const uint32_t b = (r * 5243) >> 19, lz = a < 10;
-        put_pair(out, a);
-        std::memmove(out, out + lz, 2);
+        put_pair_trim(out, a, lz);
         out += 2 - lz;
         put_pair(out, b); put_pair(out + 2, r - b * 100);
         return out + 4;
     }
     const uint32_t hi = static_cast<uint32_t>((static_cast<uint64_t>(v) * 109951163ULL) >> 40), lo = v - hi * 10000;
     const uint32_t a = (hi * 5243) >> 19, c = (lo * 5243) >> 19, lz = a < 10;
-    put_pair(out, a);
-    std::memmove(out, out + lz, 2);
+    put_pair_trim(out, a, lz);
     out += 2 - lz;
     put_pair(out, hi - a * 100); put_pair(out + 2, c); put_pair(out + 4, lo - c * 100);
     return out + 6;
