@@ -1052,7 +1052,7 @@ value:   // cur at the first byte of a value
             const uint8_t* const lim = cur + 6;                 // up to 7 integer digits
             do { val = val * 10 + d; ++cur; d = static_cast<uint8_t>(*cur - '0'); } while (d <= 9 && cur < lim);
             if (d <= 9) {
-#if !HYPERJSON_HAS_SIMD   // 8 to 19 digits: up to three 8-byte words (SIMD builds read those in parse_number)
+#if !HYPERJSON_HAS_NEON   // 8 to 19 digits: up to three 8-byte words (NEON builds read those in parse_number)
                 const uint8_t* const ds = cur - 7;
                 const uint64_t b2 = load_le64(ds + 8);
                 const uint64_t nb = ((b2 + 0x4646464646464646ULL) | (b2 - 0x3030303030303030ULL)) & 0x8080808080808080ULL;
@@ -1096,7 +1096,7 @@ value:   // cur at the first byte of a value
             const uint8_t* const flim = fs + 7;
             do { fr = fr * 10 + d; ++cur; d = static_cast<uint8_t>(*cur - '0'); } while (d <= 9 && cur < flim);
             if (HYPERJSON_UNLIKELY(d <= 9)) {
-#if !HYPERJSON_HAS_SIMD   // eight or more fraction digits: one fixed window (SIMD builds read those in parse_number)
+#if !HYPERJSON_HAS_NEON   // eight or more fraction digits: one fixed window (NEON builds read those in parse_number)
                 double v;
                 if (val < 1000) {
                     if (const uint8_t* const e = sp::decimal_window(fs, val, neg, v)) {
