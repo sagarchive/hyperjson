@@ -502,6 +502,17 @@ struct TapeBuilder {
 };
 
 // Scanning helpers shared by the single-pass tape builder (detail::spx) and the struct reader (hyperjson_serde.hpp).
+// The single-pass builder's scalar paths (the CJK run loop, the guess at the indentation, integers of 8-19 digits inline, and
+// never handing a document to the staged parser) are used without SIMD, and on NEON outside Apple silicon. On Neoverse a
+// NEON build without them took 8.0 instructions per byte on twitter against 5.8 with them, and gave up on the document
+// (twitter parse 0.68 of yyjson, against 0.93 for the build with them). Apple's cores run the staged parser fast and
+// keep the NEON paths. HYPERJSON_SPX_SCALAR_PATHS forces them, for tests.
+#if !HYPERJSON_HAS_SIMD || (HYPERJSON_HAS_NEON && !defined(__APPLE__)) || defined(HYPERJSON_SPX_SCALAR_PATHS)
+#define HYPERJSON_SPX_SCALAR 1
+#else
+#define HYPERJSON_SPX_SCALAR 0
+#endif
+
 namespace detail::sp {
 
 [[gnu::always_inline]]
@@ -688,7 +699,7 @@ inline const uint8_t* scan_string_slow(const uint8_t* p, const uint8_t* end, boo
             }
             continue;
         }
-#if !HYPERJSON_HAS_SIMD
+#if HYPERJSON_SPX_SCALAR
         if constexpr (std::endian::native == std::endian::little) {
             // Runs of three-byte characters (CJK), four at a time and then one at a time. Leads E0 and ED, with their
             // narrower second byte, are left to the checks below. p + 3 <= end makes sure this block always advances.
@@ -875,15 +886,7 @@ struct Frame {
     uint64_t ck;       // the parent's child count (shifted left once) and kind (low bit: 1 = object)
 };
 
-// Without SIMD the staged parser is the slower one on every shape, so the single-pass builder never hands a document
-// over. The same holds for NEON outside Apple silicon (Neoverse, measured: twitter parse 0.68 of yyjson when the
-// builder gives up and 0.93 when it does not; its NEON stage 1 costs more than yyjson's whole parse): Apple's cores
-// run the staged parser fast, so there the builder keeps its give-up rule.
-#if !HYPERJSON_HAS_SIMD || (HYPERJSON_HAS_NEON && !defined(__APPLE__)) || defined(HYPERJSON_SPX_NEVER_BAIL)
-inline constexpr bool kNeverBail = true;
-#else
-inline constexpr bool kNeverBail = false;
-#endif
+inline constexpr bool kNeverBail = HYPERJSON_SPX_SCALAR;   // see HYPERJSON_SPX_SCALAR
 
 [[gnu::noinline]]
 inline bool parse(TapeBuilder<false>& b, const uint8_t* const buf, const size_t len, const size_t max_depth, const uint8_t* const begin) noexcept {
@@ -991,7 +994,7 @@ inline bool parse(TapeBuilder<false>& b, const uint8_t* const buf, const size_t 
     // address: the guess is checked against the bytes with two word compares, and anything else is skipped as before.
     auto skip_ws = [&]([[maybe_unused]] size_t lvl) HYPERJSON_LAMBDA_INLINE -> bool {
         if (HYPERJSON_UNLIKELY(*cur <= ' ')) {
-#if !HYPERJSON_HAS_SIMD
+#if HYPERJSON_SPX_SCALAR
             if (cur[1] > ' ' && sp::is_ws(*cur)) { ++cur; return true; }   // a single space (": ") or newline: no call
             if (!sp::is_ws(*cur)) return true;
             {
@@ -1062,7 +1065,7 @@ value:   // cur at the first byte of a value
             const uint8_t* const lim = cur + 6;                 // up to 7 integer digits
             do { val = val * 10 + d; ++cur; d = static_cast<uint8_t>(*cur - '0'); } while (d <= 9 && cur < lim);
             if (d <= 9) {
-#if !HYPERJSON_HAS_SIMD   // 8 to 19 digits: up to three 8-byte words (SIMD builds read those in parse_number)
+#if HYPERJSON_SPX_SCALAR   // 8 to 19 digits: up to three 8-byte words (SIMD builds read those in parse_number)
                 const uint8_t* const ds = cur - 7;
                 const uint64_t b2 = load_le64(ds + 8);
                 const uint64_t nb = ((b2 + 0x4646464646464646ULL) | (b2 - 0x3030303030303030ULL)) & 0x8080808080808080ULL;
