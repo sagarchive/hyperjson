@@ -200,9 +200,11 @@ HYPERJSON_INLINE void put_pair(char* out, uint32_t n) noexcept { std::memcpy(out
 
 // The two digits of n < 100 with the first dropped when lz is 1 (a leading zero), the rest of the 2 bytes undefined: they are
 // taken from the constant table and shifted in a register. (Writing the pair and moving it back one byte read bytes that were
-// just stored, with an access that straddles that store: x86 cannot forward that and stalls, about a dozen cycles per number.)
+// just stored, with an access that straddles that store: x86 cannot forward that and stalls, about a dozen cycles per number;
+// measured on a GitHub x86 runner, tiny_objects write 1.46x faster, and on Neoverse up to 1.15x.) Apple's cores forward such a
+// load without a stall, and there the move is the faster form (no-SIMD tiny_objects write 6% slower with the table), so it stays.
 HYPERJSON_INLINE void put_pair_trim(char* out, uint32_t n, uint32_t lz) noexcept {
-#if HYPERJSON_LITTLE_ENDIAN
+#if HYPERJSON_LITTLE_ENDIAN && !(defined(__APPLE__) && defined(__aarch64__))
     uint16_t t;
     std::memcpy(&t, DIGITS2 + 2 * n, 2);
     t = static_cast<uint16_t>(t >> (8 * lz));
