@@ -1,0 +1,64 @@
+name: counters
+# Hardware counters per stage, hyperjson next to yyjson, on a GitHub-hosted runner. Run it by hand from the
+# Actions tab. Hosted runners are virtual machines and usually do not expose the CPU's performance counters:
+# when they do not, bench/counters.cpp says so and reports times only, and the job summary says the same.
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: Repetitions per operation (the CSV holds the median)
+        default: "15"
+
+jobs:
+  counters:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04,     name: linux-x86}
+          - {os: ubuntu-24.04-arm, name: linux-arm}
+    runs-on: ${{ matrix.os }}
+    name: counters ${{ matrix.name }}
+    env: {CXX: g++-13}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Machine
+        run: |
+          lscpu | head -20
+          echo "hypervisor flag: $(grep -c -m1 hypervisor /proc/cpuinfo || true)"
+          echo "perf_event_paranoid: $(cat /proc/sys/kernel/perf_event_paranoid)"
+      - name: Build
+        run: |
+          sudo apt-get update && sudo apt-get install -y g++-13 python3
+          make fetch-real
+          make bench-counters
+      - name: Counters
+        env: {ROUNDS: "${{ inputs.rounds }}"}
+        run: |
+          sudo sysctl -w kernel.perf_event_paranoid=1 || true
+          # parse:dom is the real single-pass tree builder; the sax_* stages use the staged parser.
+          for f in tiny_objects.json twitter.json canada.json records.json; do
+            HJ_ONLY="$f" build/bench_counters        data counters-${{ matrix.name }}.csv simd   "$ROUNDS"
+            HJ_ONLY="$f" build/bench_counters_scalar data counters-${{ matrix.name }}.csv scalar "$ROUNDS"
+          done 2>&1 | tee counters-${{ matrix.name }}.log
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## counters ${{ matrix.name }}"
+            if grep -q "no hardware counters" counters-${{ matrix.name }}.log; then
+              echo "**This runner does not expose hardware performance counters** ($(grep -m1 'no hardware counters' counters-${{ matrix.name }}.log)). Times only."
+            else
+              echo "Hardware counters were available."
+            fi
+            echo '```'
+            cat counters-${{ matrix.name }}.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: counters-${{ matrix.name }}
+          path: |
+            counters-${{ matrix.name }}.csv
+            counters-${{ matrix.name }}.log

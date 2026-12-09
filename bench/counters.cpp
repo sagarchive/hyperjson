@@ -52,6 +52,7 @@ struct Counters {
     std::vector<std::string> names;
     bool ok = false;
     std::string why;  // why there are no counters
+    double counted = 1.0;  // Linux: the smallest share of the time any event was on the PMU (1 = never multiplexed)
     bool init();
     void read(std::vector<double>& out);
 };
@@ -145,6 +146,7 @@ void Counters::read(std::vector<double>& out) {
     for (size_t i = 0; i < g_fds.size(); ++i) {
         uint64_t v[3] = {};
         if (::read(g_fds[i], v, sizeof v) != sizeof v || v[2] == 0) { out[i] = 0; continue; }
+        if (v[1] > 0) counted = std::min(counted, static_cast<double>(v[2]) / static_cast<double>(v[1]));
         out[i] = static_cast<double>(v[0]) * (static_cast<double>(v[1]) / static_cast<double>(v[2]));  // scaled when multiplexed
     }
 }
@@ -372,6 +374,9 @@ int main(int argc, char** argv) {
     R.run("user_records_10MB", "serde:from_json", big.size(), cnt.n, [&] { std::vector<User> o; if (hyperjson::from_json(big, o) != hyperjson::Error::Ok) std::abort(); });
     R.run("user_records_10MB", "serde:hand_sax", big.size(), cnt.n, [&] { std::vector<User> o; HandUsers h{&o}; if (hyperjson::parse_sax(big, h) != hyperjson::Error::Ok) std::abort(); });
     R.run("user_records_10MB", "serde:yyjson", big.size(), cnt.n, [&] { std::vector<User> o; yy_users(big, o); });
+#if defined(__linux__)
+    if (R.c.ok) std::fprintf(stderr, "events were on the PMU for at least %.0f%% of the time (below 100%% the counts are scaled estimates)\n", 100 * R.c.counted);
+#endif
     std::fclose(R.csv);
     return 0;
 }
