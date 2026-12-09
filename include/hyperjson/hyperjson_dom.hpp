@@ -810,7 +810,11 @@ inline const uint8_t* number_end(const uint8_t* p) noexcept {
 // right, the token is exactly W * 10^-16, so Eisel-Lemire runs with a constant exponent and no branch depends
 // on how many digits there are. f = the first fraction digit, whose 8 digits are known to be digits. Returns
 // the byte after the token, or nullptr when the form is something else (16 or more digits, an exponent, junk).
+#if HYPERJSON_HAS_SIMD   // out of line: inline it grows the single-pass parser's register pressure (x86 tiny_objects, GCC)
+[[gnu::noinline]]
+#else
 [[gnu::always_inline]]
+#endif
 inline const uint8_t* decimal_window(const uint8_t* f, uint64_t ival, bool neg, double& out) noexcept {
     const uint64_t a = load_le64(f), b = load_le64(f + 8);
     const uint64_t nb = ((b + 0x4646464646464646ULL) | (b - 0x3030303030303030ULL)) & 0x8080808080808080ULL;
