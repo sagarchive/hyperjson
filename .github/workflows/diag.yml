@@ -1,0 +1,69 @@
+name: diag
+# Diagnosis of one parse row on a hosted runner: several refs and compiler flag sets built and timed on the same
+# machine (yyjson is the control), the assembly of the single-pass parser for each ref, and top-down counters from
+# perf when the runner exposes them. Run by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      refs:
+        description: Space separated refs to build (the first is the reference)
+        default: "c96f098 main"
+      file:
+        description: File under data/ to parse
+        default: gen/tiny_objects.json
+      rounds:
+        default: "41"
+
+jobs:
+  diag:
+    runs-on: ubuntu-24.04
+    env: {CXX: g++-13}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - name: Machine
+        run: lscpu | grep -E "Model name|Flags" | cut -c1-200
+      - name: Build
+        run: |
+          sudo apt-get update && sudo apt-get install -y g++-13 python3 linux-tools-common linux-tools-$(uname -r) || true
+          make fetch-real
+          gcc -O3 -march=native -c third_party/yyjson.c -o yyjson.o
+          mkdir -p out
+          cp tools/parse_loop.cpp /tmp/parse_loop.cpp
+          for r in ${{ inputs.refs }}; do
+            rm -rf src_$r && mkdir src_$r && git archive $r include | tar -x -C src_$r
+            for v in plain aligned; do
+              case $v in
+                plain) F="" ;;
+                aligned) F="-falign-loops=32 -falign-jumps=32 -falign-labels=32" ;;
+              esac
+              g++-13 -O3 -march=native -std=c++20 $F -Isrc_$r/include -Ithird_party /tmp/parse_loop.cpp yyjson.o -o out/pl_${r}_$v &
+              g++-13 -O3 -march=native -std=c++20 $F -Isrc_$r/include -Ithird_party -S -masm=intel -fno-asynchronous-unwind-tables /tmp/parse_loop.cpp -o out/pl_${r}_$v.s &
+            done
+          done
+          wait
+          ls -la out
+      - name: Time
+        run: |
+          for pass in 1 2 3 4 5; do
+            for b in out/pl_*_*; do case $b in *.s) continue;; esac
+              echo "$(basename $b) $(sudo -n true 2>/dev/null; $b data/${{ inputs.file }} ${{ inputs.rounds }})"
+            done
+          done | tee out/time.txt
+          echo; echo "best ratio per binary (yyjson / hyperjson, higher is faster):"
+          awk '{r[$1]=r[$1]" "$NF} END{for(k in r) print k, r[k]}' out/time.txt | sort
+      - name: Topdown
+        run: |
+          sudo sysctl -w kernel.perf_event_paranoid=0 || true
+          for b in out/pl_*_*; do case $b in *.s) continue;; esac
+            echo "== $b"
+            perf stat -x, -e cycles,instructions,topdown-fe-bound,topdown-be-bound,topdown-bad-spec,topdown-retiring,branch-misses,L1-icache-load-misses $b data/${{ inputs.file }} 15 2>&1 | tail -12 || true
+          done 2>&1 | tee out/topdown.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: diag
+          path: |
+            out/*.s
+            out/time.txt
+            out/topdown.txt
