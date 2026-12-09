@@ -875,6 +875,16 @@ struct Frame {
     uint64_t ck;       // the parent's child count (shifted left once) and kind (low bit: 1 = object)
 };
 
+// Without SIMD the staged parser is the slower one on every shape, so the single-pass builder never hands a document
+// over. The same holds for NEON outside Apple silicon (Neoverse, measured: twitter parse 0.68 of yyjson when the
+// builder gives up and 0.93 when it does not; its NEON stage 1 costs more than yyjson's whole parse): Apple's cores
+// run the staged parser fast, so there the builder keeps its give-up rule.
+#if !HYPERJSON_HAS_SIMD || (HYPERJSON_HAS_NEON && !defined(__APPLE__)) || defined(HYPERJSON_SPX_NEVER_BAIL)
+inline constexpr bool kNeverBail = true;
+#else
+inline constexpr bool kNeverBail = false;
+#endif
+
 [[gnu::noinline]]
 inline bool parse(TapeBuilder<false>& b, const uint8_t* const buf, const size_t len, const size_t max_depth, const uint8_t* const begin) noexcept {
     const uint8_t* cur = begin;   // the first byte that is not whitespace
@@ -902,7 +912,7 @@ inline bool parse(TapeBuilder<false>& b, const uint8_t* const buf, const size_t 
     auto slow = [&](size_t cost) HYPERJSON_LAMBDA_INLINE -> bool {
         debt += cost;
         const size_t seen = static_cast<size_t>(cur - buf);
-        if constexpr (!HYPERJSON_HAS_SIMD) { (void)seen; return true; }   // without SIMD the staged parser is the slower one on every shape
+        if constexpr (kNeverBail) { (void)seen; return true; }
         return !(seen >= 1024 && debt * 3 > seen);
     };
 
