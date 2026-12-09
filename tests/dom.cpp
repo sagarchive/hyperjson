@@ -654,6 +654,77 @@ int main(int argc, char** argv) {
         assert(n > 20000);
     });
 
+    // scan_string_slow jumps over plain ASCII to the next byte that matters: put each kind of such byte
+    // at every offset behind a non-ASCII character or an escape, and agree with yyjson on all of them.
+    RUN_TEST("string stop bytes at every offset", {
+        const char* const stops[] = {"", "\\n", "\\\"", "\\u00e9", "\\x", "\x01", "\n", "\"", "\x80", "\xc3\xa9", "\xe3\x81\x82", "\xed\xa0\x80", "\x7f", " ", "!", "#", "[", "]"};
+        for (const char* lead : {"\xc3\xa9", "\\t"})
+            for (size_t k = 0; k <= 24; ++k)
+                for (const char* stop : stops)
+                    for (size_t tail : {0u, 1u, 9u, 40u}) {
+                        const std::string j = std::string("[\"") + lead + std::string(k, 'a') + stop + std::string(tail, 'b') + "\"]";
+                        Document d;
+                        const bool ok = d.parse(j) == Error::Ok;
+                        yyjson_doc* y = yyjson_read(j.data(), j.size(), 0);
+                        std::string why;
+                        assert(ok == (y != nullptr));
+                        assert(!ok || same(d.root(), yyjson_doc_get_root(y), why));
+                        yyjson_doc_free(y);
+                    }
+    });
+
+    // Runs of three-byte characters are checked several at a time: put each kind of bad or cut-off sequence behind runs
+    // of every length, with and without the rest of the text, and agree with yyjson (the parser must also return).
+    RUN_TEST("three-byte runs, then bad or cut-off sequences", {
+        const char* const tails[] = {"", "a", "\xe0\x80\x80", "\xe0\xa0\x80", "\xed\xa0\x80", "\xed\x9f\xbf", "\xef\xbf\xbf", "\xe3", "\xe3\x81", "\xe3\x81" "a",
+                                     "\xe3" "a\x81", "\xc0\x80", "\xf0\x9f\x98\x80", "\x80", "\\n"};
+        for (size_t k = 0; k <= 13; ++k)
+            for (const char* tail : tails)
+                for (const char* end : {"\"]", "padding\"]", "", "\""}) {
+                    std::string j = "[\"";
+                    for (size_t i = 0; i < k; ++i) j += "\xe3\x81\x82";
+                    j += tail;
+                    j += end;
+                    Document d;
+                    const bool ok = d.parse(j) == Error::Ok;
+                    yyjson_doc* y = yyjson_read(j.data(), j.size(), 0);
+                    std::string why;
+                    assert(ok == (y != nullptr));
+                    assert(!ok || same(d.root(), yyjson_doc_get_root(y), why));
+                    yyjson_doc_free(y);
+                }
+    });
+
+    // The compact writer's own paths: every kind of value as a member and as an element, empty and nested containers past
+    // the 64 frames it keeps locally, strings that must be decoded and escaped again, and numbers that are not finite.
+    RUN_TEST("compact writer: all kinds, deep nesting, non-finite", {
+        const std::string kinds = R"([null,true,false,0,-7,36028797018963968,-9223372036854775808,18446744073709551615,1.5,-0.0,1e300,"","plain","a\nb\"c\\",[],{},[1,2],{"k":1}])";
+        std::string obj = "{";
+        for (int i = 0; i < 18; ++i) obj += (i ? ",\"" : "\"") + std::string(static_cast<size_t>(i), 'k') + (i % 5 == 4 ? "\\t" : "") + "\":" + (i % 2 ? kinds : "\"v\"");
+        obj += "}";
+        for (const std::string& core : {kinds, obj}) {
+            std::string j = core;
+            for (int depth = 0; depth < 90; ++depth) {
+                Document d;
+                assert(d.parse(j) == Error::Ok);
+                const std::string out = d.root().to_string();
+                assert(out == j);
+                j = depth % 2 ? "[" + j + ",1]" : "{\"n\":" + j + ",\"z\":null}";
+            }
+        }
+        Options lenient;
+        lenient.allow_nan_inf = true;
+        Document d;
+        assert(d.parse(R"({"a":1,"b":[2,NaN,Infinity],"c":3})", lenient) == Error::Ok);
+        assert(d.root().to_string().empty());   // not finite, and no option says what to write
+        WriteOptions as_null;
+        as_null.nan_inf_as_null = true;
+        assert(d.root().to_string(as_null) == R"({"a":1,"b":[2,null,null],"c":3})");
+        WriteOptions keep;
+        keep.allow_nan_inf = true;
+        assert(d.root().to_string(keep) == R"({"a":1,"b":[2,NaN,Infinity],"c":3})");
+    });
+
     std::cout << "\nALL " << g_passed << " TESTS PASSED!\n";
     return 0;
 }

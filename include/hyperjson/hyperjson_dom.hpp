@@ -33,6 +33,7 @@ class MutDoc;
 namespace detail {
 struct OutBuf;
 template <bool Pretty, bool Checked = true> Error serialize_tape(const Document& d, size_t root, const WriteOptions& opt, OutBuf& out);
+bool write_compact(const Document& d, size_t root, const WriteOptions& opt, OutBuf& out);
 inline Error write_value(const Document& d, size_t i, const WriteOptions& opt, OutBuf& out);
 
 enum : uint8_t {
@@ -241,6 +242,7 @@ private:
     template <bool Checked> Error build_tape(const char* data, size_t len, const Options& opt);
     template <bool P, bool C> friend Error detail::serialize_tape(const Document&, size_t, const WriteOptions&, detail::OutBuf&);
     friend Error detail::write_value(const Document&, size_t, const WriteOptions&, detail::OutBuf&);
+    friend bool detail::write_compact(const Document&, size_t, const WriteOptions&, detail::OutBuf&);
 
     void take(Document& o) noexcept {
         owned_ = std::move(o.owned_);
@@ -679,31 +681,38 @@ inline const uint8_t* scan_string_slow(const uint8_t* p, const uint8_t* end, boo
                     uint64_t x;
                     std::memcpy(&x, p, 8);
                     const uint64_t q = x ^ 0x2222222222222222ULL, b = x ^ 0x5C5C5C5C5C5C5C5CULL;
-                    if ((((x - 0x2020202020202020ULL) & ~x) | ((q - 0x0101010101010101ULL) & ~q) | ((b - 0x0101010101010101ULL) & ~b) | x) & 0x8080808080808080ULL) break;
+                    const uint64_t m = (((x - 0x2020202020202020ULL) & ~x) | ((q - 0x0101010101010101ULL) & ~q) | ((b - 0x0101010101010101ULL) & ~b) | x) & 0x8080808080808080ULL;
+                    if (m) { p += ctz64(m) >> 3; break; }   // the lowest flagged byte is exact: go straight to it
                     p += 8;
                 }
             }
             continue;
         }
 #if !HYPERJSON_HAS_SIMD
-        if (c >= 0xE1 && c <= 0xEF && p + 13 <= end) {   // four three-byte characters at a time: lead bytes E1..EC, EE, EF, then two continuation bytes each
-            uint64_t a;
-            uint32_t b;
-            std::memcpy(&a, p, 8);
-            std::memcpy(&b, p + 8, 4);
-            if constexpr (std::endian::native == std::endian::little) {
-                if ((a & 0xC0F0C0C0F0C0C0F0ULL) == 0x80E08080E08080E0ULL && (b & 0xC0C0F0C0u) == 0x8080E080u) {
-                    const unsigned l0 = static_cast<unsigned>(a & 0xFF) - 0xE1, l1 = static_cast<unsigned>((a >> 24) & 0xFF) - 0xE1,
-                                   l2 = static_cast<unsigned>((a >> 48) & 0xFF) - 0xE1, l3 = ((b >> 8) & 0xFF) - 0xE1;
-                    if (((l0 | l1 | l2 | l3) & 0xFFFFFFF0u) == 0 && l0 != 0xC && l1 != 0xC && l2 != 0xC && l3 != 0xC) { p += 12; continue; }
+        if constexpr (std::endian::native == std::endian::little) {
+            // Runs of three-byte characters (CJK), four at a time and then one at a time. Leads E0 and ED, with their
+            // narrower second byte, are left to the checks below. p + 3 <= end makes sure this block always advances.
+            if (c >= 0xE1 && c <= 0xEF && c != 0xED && p + 3 <= end) {
+                while (p + 12 <= end) {
+                    uint64_t a;
+                    uint32_t b;
+                    std::memcpy(&a, p, 8);
+                    std::memcpy(&b, p + 8, 4);
+                    if ((a & 0xC0F0C0C0F0C0C0F0ULL) != 0x80E08080E08080E0ULL || (b & 0xC0C0F0C0u) != 0x8080E080u) break;
+                    const uint32_t leads = (static_cast<uint32_t>(a) & 0x000000FFu) | (static_cast<uint32_t>(a >> 16) & 0x0000FF00u)
+                                         | (static_cast<uint32_t>(a >> 32) & 0x00FF0000u) | ((b << 16) & 0xFF000000u);
+                    const uint32_t z0 = leads ^ 0xE0E0E0E0u, zd = leads ^ 0xEDEDEDEDu;   // a zero byte: an E0 or ED lead
+                    if (HYPERJSON_UNLIKELY(((((z0 - 0x01010101u) & ~z0) | ((zd - 0x01010101u) & ~zd)) & 0x80808080u) != 0)) break;
+                    p += 12;
                 }
-            }
-        }
-        if (c >= 0xE1 && c <= 0xEF && c != 0xED && p + 4 <= end) {     // a three-byte character (CJK), the common case
-            uint32_t w;
-            std::memcpy(&w, p, 4);
-            if constexpr (std::endian::native == std::endian::little) {
-                if ((w & 0x00C0C000u) == 0x00808000u) { p += 3; continue; }
+                while (p + 3 <= end) {
+                    const uint8_t b0 = p[0];
+                    if (b0 < 0xE1 || b0 > 0xEF || b0 == 0xED) break;
+                    if ((p[1] & 0xC0) != 0x80 || (p[2] & 0xC0) != 0x80) { err = Error::InvalidUtf8; return nullptr; }
+                    p += 3;
+                }
+                if (p < end && *p == '"') return p;
+                continue;
             }
         }
 #endif
@@ -1073,7 +1082,8 @@ value:   // cur at the first byte of a value
         }
         if (*cur != '.') {
             if (HYPERJSON_UNLIKELY((*cur | 0x20) == 'e' || (neg && val == 0))) goto number_full;   // an exponent; "-0" is a double
-            put_int(neg ? -static_cast<int64_t>(val) : static_cast<int64_t>(val));
+            ++cnt;
+            *w++ = detail::make_tag(detail::T_INT, static_cast<uint64_t>(neg ? -static_cast<int64_t>(val) : static_cast<int64_t>(val)) & detail::kPayloadMask);
             goto after_value;
         }
 #if !defined(FLT_EVAL_METHOD) || FLT_EVAL_METHOD == 0
@@ -1120,7 +1130,7 @@ value:   // cur at the first byte of a value
             goto after_value;
         }
         if (!open(detail::T_OBJ, true)) return false;
-        goto obj_key;
+        goto obj_key_no_ws;
     }
     if (c == '[') {
         ++cur;
@@ -1183,6 +1193,7 @@ number_full: {   // anything but a short integer: the strict number grammar, the
 
 obj_key:
     if (HYPERJSON_UNLIKELY(!skip_ws(depth()))) return false;
+obj_key_no_ws:
     if (HYPERJSON_UNLIKELY(*cur != '"')) return false;
     k = scan_str(cur + 1, long_key);
     if (HYPERJSON_UNLIKELY(!k)) return false;
@@ -1618,6 +1629,135 @@ HYPERJSON_INLINE char* copy_bytes(char* out, const char* src, size_t n) noexcept
 }  // namespace detail
 
 namespace detail {
+// Compact output of an object or array, the common case: no escape options, doubles printed (not copied), and a buffer
+// the caller sized for the worst case, so nothing is checked for room. Separate entry points for a member and for an
+// element, and the comma written between two values, so no value asks whether it is the first. Returns false, with
+// out.n unchanged, at a number that is not finite: serialize_tape knows what the options say to do with it.
+inline bool write_compact(const Document& d, size_t root, const WriteOptions& opt, OutBuf& out) {
+    const uint64_t* const t = d.tape_;
+    auto ld = [&](size_t k) HYPERJSON_LAMBDA_INLINE { return Document::ld(t + k); };  // string words may be rewritten by a lazy decode
+    const char* const base = d.base_;
+    char* p = out.p + out.n;
+    uint64_t w = ld(root);
+    size_t j = root + 1, end = static_cast<size_t>(w & kPayloadMask);
+    bool obj = tag_of(w) == T_OBJ;
+    // The parents of the open container, as end << 1 | object; past 64 levels they go on the heap.
+    size_t frames[64];
+    size_t nframes = 0;
+    std::vector<size_t> deep;
+    // A string that is not plain input text: decoded, so it may need escaping. Returns the index after it.
+    auto put_decoded = [&](size_t i, uint8_t tg) HYPERJSON_LAMBDA_INLINE -> size_t {
+        const std::string_view sv = d.string_at(i);
+        p = write_string(sv.data(), sv.size(), p, opt);
+        return i + (wide_tag(tg) ? 2 : 1);
+    };
+
+    *p++ = obj ? '{' : '[';
+    if (j >= end) goto close;
+    if (!obj) goto element;
+
+member: {   // j is at a key
+    const uint64_t kw = ld(j);
+    const char* const kp = base + (kw & kOffMask);
+    const size_t kn = static_cast<size_t>((kw >> 36) & 0xFFFFF);
+    if (HYPERJSON_LIKELY(tag_of(kw) == T_STR)) {
+        if (HYPERJSON_LIKELY(kn <= 13 && kp[kn + 1] == ':')) {   // compact input: the key, both quotes and the colon in one copy
+            p = copy_bytes(p, kp - 1, kn + 3);
+        } else {
+            *p++ = '"';
+            p = copy_bytes(p, kp, kn);
+            *p++ = '"';
+            *p++ = ':';
+        }
+        ++j;
+    } else {
+        j = put_decoded(j, tag_of(kw));
+        *p++ = ':';
+    }
+}
+element:   // j is at a value
+    w = ld(j);
+    switch (tag_of(w)) {
+        case T_STR:
+            *p++ = '"';
+            p = copy_bytes(p, base + (w & kOffMask), static_cast<size_t>((w >> 36) & 0xFFFFF));
+            *p++ = '"';
+            ++j;
+            break;
+        case T_INT:
+            p = write_i64(static_cast<int64_t>(w << 8) >> 8, p);
+            ++j;
+            break;
+        case T_NULL: case T_FALSE: case T_TRUE: {   // one case for the three: which of them it is selects data, not a branch
+            static constexpr char kLit[3][8] = {{'n', 'u', 'l', 'l'}, {'f', 'a', 'l', 's', 'e'}, {'t', 'r', 'u', 'e'}};
+            static constexpr uint8_t kLen[3] = {4, 5, 4};
+            std::memcpy(p, kLit[tag_of(w)], 8);
+            p += kLen[tag_of(w)];
+            ++j;
+            break;
+        }
+        case T_DOUBLE: {
+            double v;
+            std::memcpy(&v, &t[j + 1], 8);
+            if (HYPERJSON_UNLIKELY(!std::isfinite(v))) return false;
+            p = write_double(v, p);
+            j += 2;
+            break;
+        }
+        case T_INT64:
+            p = write_i64(static_cast<int64_t>(t[j + 1]), p);
+            j += 2;
+            break;
+        case T_UINT64:
+            p = write_u64(t[j + 1], p);
+            j += 2;
+            break;
+        case T_OBJ: case T_ARR: {
+            const size_t cend = static_cast<size_t>(w & kPayloadMask);
+            if (cend == j + 1) {   // empty: no frame
+                p[0] = tag_of(w) == T_OBJ ? '{' : '[';
+                p[1] = tag_of(w) == T_OBJ ? '}' : ']';
+                p += 2;
+                j = cend + 1;
+                break;
+            }
+            const size_t f = end << 1 | static_cast<size_t>(obj);
+            if (HYPERJSON_LIKELY(nframes < 64)) frames[nframes] = f; else deep.push_back(f);
+            ++nframes;
+            end = cend;
+            obj = tag_of(w) == T_OBJ;
+            *p++ = obj ? '{' : '[';
+            ++j;
+            if (obj) goto member;
+            goto element;
+        }
+        default:
+            j = put_decoded(j, tag_of(w));
+            break;
+    }
+    if (j < end) {
+        *p++ = ',';
+        if (obj) goto member;
+        goto element;
+    }
+close:   // j == end: the container's end word
+    *p++ = obj ? '}' : ']';
+    if (nframes != 0) {
+        j = end + 1;
+        --nframes;
+        size_t f;
+        if (HYPERJSON_LIKELY(nframes < 64)) f = frames[nframes]; else { f = deep.back(); deep.pop_back(); }
+        end = f >> 1;
+        obj = (f & 1) != 0;
+        if (j >= end) goto close;
+        *p++ = ',';
+        if (obj) goto member;
+        goto element;
+    }
+    out.n = static_cast<size_t>(p - out.p);
+    return true;
+}
+
 // Walks the tape once. The write cursor and the cursor of the container being written live
 // in locals (a char store aliases everything in memory, so a cursor kept in a struct would be
 // reloaded after every byte); only descending into a child saves state on a stack.
@@ -1829,50 +1969,6 @@ inline Error serialize_tape(const Document& d, size_t root, const WriteOptions& 
                         j = cend + 1;
                         continue;
                     }
-                    if constexpr (!Pretty && !Checked) {
-                        // A small array of strings, integers and literals (a "tags" list) is written right here, with no frame
-                        // pushed and popped; at the first element of any other kind the array is opened as usual from there.
-                        if (vt == T_ARR && plain) {
-                            size_t k = vi + 1;
-                            bool lead = true;   // no element written yet
-                            *p++ = '[';
-                            for (; k < cend; ++k) {
-                                const uint64_t ew = ld(k);
-                                const uint8_t et = tag_of(ew);
-                                if (et == T_STR) {
-                                    if (!lead) *p++ = ',';
-                                    *p++ = '"';
-                                    p = copy_bytes(p, base + (ew & kOffMask), static_cast<size_t>((ew >> 36) & 0xFFFFF));
-                                    *p++ = '"';
-                                } else if (et == T_INT) {
-                                    if (!lead) *p++ = ',';
-                                    p = write_i64(static_cast<int64_t>(ew << 8) >> 8, p);
-                                } else if (et == T_DOUBLE && shortest) {
-                                    double dv;
-                                    std::memcpy(&dv, &t[k + 1], 8);
-                                    if (HYPERJSON_UNLIKELY(!std::isfinite(dv))) break;
-                                    if (!lead) *p++ = ',';
-                                    p = write_double(dv, p);
-                                    ++k;   // a double takes two tape words
-                                } else {
-                                    break;
-                                }
-                                lead = false;
-                            }
-                            if (k == cend) {
-                                *p++ = ']';
-                                j = cend + 1;
-                                continue;
-                            }
-                            push_frame(end << 1 | static_cast<size_t>(obj));
-                            end = cend;
-                            j = k;
-                            obj = false;
-                            first = lead;
-                            ++depth;
-                            continue;
-                        }
-                    }
                     push_frame(end << 1 | static_cast<size_t>(obj));
                     *p++ = vt == T_OBJ ? '{' : '[';
                     end = cend;
@@ -1905,6 +2001,10 @@ inline Error write_value(const Document& d, size_t i, const WriteOptions& opt, O
     const size_t len = d.input_len_;
     if (!opt.indent && len <= (size_t(32) << 20)) {
         if (!out.room(kCompactBound * len + 64)) return Error::OutOfMemory;
+        const uint8_t tg = tag_of(Document::ld(d.tape_ + i));
+        if ((tg == T_OBJ || tg == T_ARR) && !opt.escape_slash && !opt.escape_unicode && !(opt.original_numbers && d.base_ != nullptr) &&
+            write_compact(d, i, opt, out))
+            return Error::Ok;
         return serialize_tape<false, false>(d, i, opt, out);
     }
     if (opt.indent && len <= (size_t(32) << 20) && opt.indent <= 64) {
