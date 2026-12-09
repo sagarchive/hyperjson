@@ -52,9 +52,12 @@ struct Counters {
     std::vector<std::string> names;
     bool ok = false;
     std::string why;  // why there are no counters
-    double counted = 1.0;  // Linux: the smallest share of the time any event was on the PMU (1 = never multiplexed)
+    double counted = 1.0;  // Linux: the smallest share of any interval that an event was on the PMU (1 = never multiplexed)
     bool init();
-    void read(std::vector<double>& out);
+    // Raw totals. On Linux, en / run (when given) get each event's time enabled and time running, so that a caller can scale the
+    // change over an interval: (end - start) * d_enabled / d_running. Scaling each total first and subtracting is not the same
+    // thing, and can make a count go down.
+    void read(std::vector<double>& out, std::vector<double>* en = nullptr, std::vector<double>* run = nullptr);
 };
 
 #if defined(__APPLE__)
@@ -103,7 +106,7 @@ bool Counters::init() {
     std::atexit([] { kp::set_counting(0); kp::set_thread_counting(0); kp::force_set(0); });
     return ok = true;
 }
-void Counters::read(std::vector<double>& out) {
+void Counters::read(std::vector<double>& out, std::vector<double>*, std::vector<double>*) {
     uint64_t buf[32] = {};
     kp::get_thread_counters(0, 32, buf);
     out.resize(names.size());
@@ -141,18 +144,21 @@ bool Counters::init() {
     if (names.empty()) { why = "perf_event_open failed for every hardware event"; return false; }
     return ok = true;
 }
-void Counters::read(std::vector<double>& out) {
-    out.resize(names.size());
+void Counters::read(std::vector<double>& out, std::vector<double>* en, std::vector<double>* run) {
+    out.assign(names.size(), 0);
+    if (en) en->assign(names.size(), 0);
+    if (run) run->assign(names.size(), 0);
     for (size_t i = 0; i < g_fds.size(); ++i) {
         uint64_t v[3] = {};
-        if (::read(g_fds[i], v, sizeof v) != sizeof v || v[2] == 0) { out[i] = 0; continue; }
-        if (v[1] > 0) counted = std::min(counted, static_cast<double>(v[2]) / static_cast<double>(v[1]));
-        out[i] = static_cast<double>(v[0]) * (static_cast<double>(v[1]) / static_cast<double>(v[2]));  // scaled when multiplexed
+        if (::read(g_fds[i], v, sizeof v) != sizeof v) continue;
+        out[i] = static_cast<double>(v[0]);
+        if (en) (*en)[i] = static_cast<double>(v[1]);
+        if (run) (*run)[i] = static_cast<double>(v[2]);
     }
 }
 #else
 bool Counters::init() { why = "no counter interface on this platform"; return false; }
-void Counters::read(std::vector<double>& out) { out.clear(); }
+void Counters::read(std::vector<double>& out, std::vector<double>*, std::vector<double>*) { out.clear(); }
 #endif
 
 // ---------------------------------------------------------------------------------------------
@@ -180,15 +186,23 @@ struct Runner {
         const double t0 = now_ns(); f(); const double one = now_ns() - t0;
         const size_t reps = std::max<size_t>(1, static_cast<size_t>(20e6 / std::max(one, 1.0)));
         std::vector<std::vector<double>> per(c.names.size() + 1);
-        std::vector<double> a, b;
+        std::vector<double> a, b, ae, ar, be, br;
         for (int r = 0; r < rounds; ++r) {
-            c.read(a);
+            c.read(a, &ae, &ar);
             const double s = now_ns();
             for (size_t i = 0; i < reps; ++i) f();
             const double e = now_ns();
-            c.read(b);
+            c.read(b, &be, &br);
             per[0].push_back((e - s) / static_cast<double>(reps));
-            for (size_t k = 0; k < c.names.size(); ++k) per[k + 1].push_back((b[k] - a[k]) / static_cast<double>(reps));
+            for (size_t k = 0; k < c.names.size(); ++k) {
+                double d = b[k] - a[k];
+                const double de = k < be.size() ? be[k] - ae[k] : 0, dr = k < br.size() ? br[k] - ar[k] : 0;   // Linux: time enabled / running over this interval
+                if (de > 0 && dr > 0) {
+                    c.counted = std::min(c.counted, dr / de);
+                    d *= de / dr;   // scaled when multiplexed
+                }
+                per[k + 1].push_back(d / static_cast<double>(reps));
+            }
         }
         auto med = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v[v.size() / 2]; };
         auto row = [&](const char* metric, double v) {
