@@ -1588,8 +1588,17 @@ struct OutBuf {
     }
     HYPERJSON_NOINLINE bool grow(size_t need) {
         if (oom) return false;
-        size_t ncap = cap ? cap * 2 : 4096;
-        while (ncap < n + need + 64) ncap *= 2;
+        size_t ncap;
+        if (cap == 0) {
+            // The first allocation is exactly what the caller asked for, to whole pages, not the next power of two. A request of
+            // 19.7 MB (the bound for a 3.3 MB document) became 32 MB, which glibc will not raise its mmap threshold for (it stops
+            // adapting at 32 MB): every write then mapped a fresh buffer and took a page fault for each page of output, 30-38% of
+            // the time on x86 and Arm runners, where yyjson took none. Below that size the freed buffer is reused.
+            ncap = (n + need + 64 + 4095) & ~size_t(4095);
+        } else {
+            ncap = cap * 2;
+            while (ncap < n + need + 64) ncap *= 2;
+        }
         char* np = static_cast<char*>(std::realloc(p, ncap));
         if (!np) { oom = true; return false; }
         p = np;
