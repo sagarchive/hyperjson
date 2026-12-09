@@ -34,6 +34,8 @@
 #include <string>
 #include <vector>
 
+#include <sys/resource.h>
+
 #if defined(__APPLE__)
 #include <dlfcn.h>
 #include <pthread.h>
@@ -186,13 +188,19 @@ struct Runner {
         const double t0 = now_ns(); f(); const double one = now_ns() - t0;
         const size_t reps = std::max<size_t>(1, static_cast<size_t>(20e6 / std::max(one, 1.0)));
         std::vector<std::vector<double>> per(c.names.size() + 1);
+        std::vector<double> flt, sys;   // minor page faults and kernel (system) time per call: the counters above count user space only
         std::vector<double> a, b, ae, ar, be, br;
         for (int r = 0; r < rounds; ++r) {
             c.read(a, &ae, &ar);
+            rusage ru0{}, ru1{};
+            getrusage(RUSAGE_SELF, &ru0);
             const double s = now_ns();
             for (size_t i = 0; i < reps; ++i) f();
             const double e = now_ns();
+            getrusage(RUSAGE_SELF, &ru1);
             c.read(b, &be, &br);
+            flt.push_back(static_cast<double>(ru1.ru_minflt - ru0.ru_minflt) / static_cast<double>(reps));
+            sys.push_back(((ru1.ru_stime.tv_sec - ru0.ru_stime.tv_sec) * 1e9 + (ru1.ru_stime.tv_usec - ru0.ru_stime.tv_usec) * 1e3) / static_cast<double>(reps));
             per[0].push_back((e - s) / static_cast<double>(reps));
             for (size_t k = 0; k < c.names.size(); ++k) {
                 double d = b[k] - a[k];
@@ -210,6 +218,8 @@ struct Runner {
         };
         const double ns = med(per[0]);
         row("ns", ns);
+        row("minor_faults", med(flt));
+        row("kernel_ns", med(sys));
         double cyc = 0, ins = 0, brm = 0;
         for (size_t k = 0; k < c.names.size(); ++k) {
             const double v = med(per[k + 1]);
@@ -219,7 +229,7 @@ struct Runner {
             if (n == "instructions" || n == "FIXED_INSTRUCTIONS") ins = v;
             if (n == "branch_misses" || n == "BRANCH_MISPRED_NONSPEC") brm = v;
         }
-        std::fprintf(stderr, "  %-30s %-16s %8.3f GB/s", workload.c_str(), op, static_cast<double>(bytes) / ns);
+        std::fprintf(stderr, "  %-30s %-16s %8.3f GB/s  faults/op %.1f  kernel %.0f%%", workload.c_str(), op, static_cast<double>(bytes) / ns, med(flt), 100 * med(sys) / ns);
         if (cyc > 0) std::fprintf(stderr, "  cyc/B %.3f  ins/B %.3f  IPC %.2f  brmiss/kB %.2f", cyc / bytes, ins / bytes, ins / cyc, brm * 1000 / bytes);
         if (cyc > 0 && events) std::fprintf(stderr, "  cyc/event %.2f", cyc / events);
         std::fprintf(stderr, "\n");
