@@ -8,6 +8,9 @@ on:
       rounds:
         description: Repetitions per operation (the CSV holds the median)
         default: "15"
+      base_ref:
+        description: Ref to compare the selected ref against, built and measured on the same machine (empty = no comparison)
+        default: main
 
 jobs:
   counters:
@@ -22,6 +25,11 @@ jobs:
     env: {CXX: g++-13}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        if: inputs.base_ref != ''
+        with:
+          ref: ${{ inputs.base_ref }}
+          path: base
       - name: Machine
         run: |
           lscpu | head -20
@@ -32,6 +40,7 @@ jobs:
           sudo apt-get update && sudo apt-get install -y g++-13 python3
           make fetch-real
           make bench-counters
+          if [ -d base ]; then make -C base fetch-real bench-counters; fi
       - name: Counters
         env: {ROUNDS: "${{ inputs.rounds }}"}
         run: |
@@ -41,6 +50,20 @@ jobs:
             HJ_ONLY="$f" build/bench_counters        data counters-${{ matrix.name }}.csv simd   "$ROUNDS"
             HJ_ONLY="$f" build/bench_counters_scalar data counters-${{ matrix.name }}.csv scalar "$ROUNDS"
           done 2>&1 | tee counters-${{ matrix.name }}.log
+      - name: Compare with the base ref, same machine
+        if: inputs.base_ref != ''
+        env: {ROUNDS: "${{ inputs.rounds }}"}
+        run: |
+          # base and new alternate per file and build, so both see the same machine state; yyjson is the control
+          for f in tiny_objects.json twitter.json canada.json records.json; do
+            for pass in 1 2 3; do
+              HJ_ONLY="$f" base/build/bench_counters        data cmp-base-${{ matrix.name }}.csv simd   "$ROUNDS" 2>/dev/null
+              HJ_ONLY="$f" build/bench_counters             data cmp-new-${{ matrix.name }}.csv  simd   "$ROUNDS" 2>/dev/null
+              HJ_ONLY="$f" base/build/bench_counters_scalar data cmp-base-${{ matrix.name }}.csv scalar "$ROUNDS" 2>/dev/null
+              HJ_ONLY="$f" build/bench_counters_scalar      data cmp-new-${{ matrix.name }}.csv  scalar "$ROUNDS" 2>/dev/null
+            done
+          done
+          python3 -I tools/compare_counters.py cmp-base-${{ matrix.name }}.csv cmp-new-${{ matrix.name }}.csv | tee compare-${{ matrix.name }}.txt
       - name: Summary
         if: always()
         run: |
@@ -51,6 +74,7 @@ jobs:
             else
               echo "Hardware counters were available."
             fi
+            if [ -f compare-${{ matrix.name }}.txt ]; then echo '### ${{ inputs.base_ref }} against this ref, same machine'; echo '```'; cat compare-${{ matrix.name }}.txt; echo '```'; fi
             echo '```'
             cat counters-${{ matrix.name }}.log
             echo '```'
@@ -62,3 +86,5 @@ jobs:
           path: |
             counters-${{ matrix.name }}.csv
             counters-${{ matrix.name }}.log
+            cmp-*.csv
+            compare-${{ matrix.name }}.txt
