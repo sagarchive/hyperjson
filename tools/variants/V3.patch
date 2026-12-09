@@ -1,0 +1,19 @@
+--- a/include/hyperjson/hyperjson_dom.hpp	2026-12-09 16:02:03
++++ b/include/hyperjson/hyperjson_dom.hpp	2026-12-09 16:02:03
+@@ -810,7 +810,7 @@
+ // right, the token is exactly W * 10^-16, so Eisel-Lemire runs with a constant exponent and no branch depends
+ // on how many digits there are. f = the first fraction digit, whose 8 digits are known to be digits. Returns
+ // the byte after the token, or nullptr when the form is something else (16 or more digits, an exponent, junk).
+-[[gnu::always_inline]]
++[[gnu::noinline]]
+ inline const uint8_t* decimal_window(const uint8_t* f, uint64_t ival, bool neg, double& out) noexcept {
+     const uint64_t a = load_le64(f), b = load_le64(f + 8);
+     const uint64_t nb = ((b + 0x4646464646464646ULL) | (b - 0x3030303030303030ULL)) & 0x8080808080808080ULL;
+@@ -1050,6 +1050,7 @@
+             if (HYPERJSON_UNLIKELY(d <= 9)) goto number_full;   // a leading zero: the strict parser rejects it
+         } else if (d <= 9) {
+             const uint8_t* const lim = cur + 6;                 // up to 7 integer digits
++            asm volatile(".p2align 5");
+             do { val = val * 10 + d; ++cur; d = static_cast<uint8_t>(*cur - '0'); } while (d <= 9 && cur < lim);
+             if (d <= 9) {
+ #if !HYPERJSON_HAS_SIMD   // 8 to 19 digits: up to three 8-byte words (SIMD builds read those in parse_number)

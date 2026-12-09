@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       refs:
-        description: Space separated refs to build (the first is the reference)
+        description: Space separated refs to build, each optionally ref+Variant (tools/variants/Variant.patch applied)
         default: "c96f098 main"
       file:
         description: File under data/ to parse
@@ -30,8 +30,11 @@ jobs:
           gcc -O3 -march=native -c third_party/yyjson.c -o yyjson.o
           mkdir -p out
           cp tools/parse_loop.cpp /tmp/parse_loop.cpp
-          for r in ${{ inputs.refs }}; do
-            rm -rf src_$r && mkdir src_$r && git archive $r include | tar -x -C src_$r
+          # a ref may carry a variant: main+V1 is main with tools/variants/V1.patch applied
+          for rv in ${{ inputs.refs }}; do
+            r=${rv//+/_}; ref=${rv%%+*}; var=""; [ "$ref" != "$rv" ] && var=${rv#*+}
+            rm -rf src_$r && mkdir src_$r && git archive $ref include | tar -x -C src_$r
+            if [ -n "$var" ]; then patch -p1 -d src_$r < tools/variants/$var.patch; fi
             for v in plain aligned; do
               case $v in
                 plain) F="" ;;

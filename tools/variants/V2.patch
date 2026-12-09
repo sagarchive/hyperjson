@@ -1,0 +1,10 @@
+--- a/include/hyperjson/hyperjson_dom.hpp	2026-12-09 16:02:03
++++ b/include/hyperjson/hyperjson_dom.hpp	2026-12-09 16:02:03
+@@ -1050,6 +1050,7 @@
+             if (HYPERJSON_UNLIKELY(d <= 9)) goto number_full;   // a leading zero: the strict parser rejects it
+         } else if (d <= 9) {
+             const uint8_t* const lim = cur + 6;                 // up to 7 integer digits
++            asm volatile(".p2align 5");
+             do { val = val * 10 + d; ++cur; d = static_cast<uint8_t>(*cur - '0'); } while (d <= 9 && cur < lim);
+             if (d <= 9) {
+ #if !HYPERJSON_HAS_SIMD   // 8 to 19 digits: up to three 8-byte words (SIMD builds read those in parse_number)
