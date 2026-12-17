@@ -990,8 +990,10 @@ inline char* escape_body(const char* s, size_t n, char* out) noexcept {
             }
         }
 #endif
-        for (; i < n; ++i) emit_one(p[i]);
-        return out;
+        if (n >= 8) {   // short strings take the general path below: a few instructions, no per-byte table walk
+            for (; i < n; ++i) emit_one(p[i]);
+            return out;
+        }
     }
     while (i < n) {
         const size_t k = clean_prefix<Slash, Uni>(p + i, n - i);
