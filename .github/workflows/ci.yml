@@ -10,7 +10,7 @@ jobs:
           - {os: ubuntu-24.04,     cxx: g++-13,   name: linux-x86-gcc}
           - {os: ubuntu-24.04,     cxx: clang++-18, name: linux-x86-clang}
           - {os: ubuntu-24.04-arm, cxx: g++-13,   name: linux-arm-gcc}
-          - {os: macos-14,         cxx: clang++,  name: macos-arm}
+          - {os: macos-latest,     cxx: clang++,  name: macos-arm}
     runs-on: ${{ matrix.os }}
     name: ${{ matrix.name }}
     env: {CXX: "${{ matrix.cxx }}"}

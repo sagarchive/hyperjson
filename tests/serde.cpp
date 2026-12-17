@@ -5,6 +5,7 @@
 #undef NDEBUG  // the checks are asserts with side effects: keep them in release builds
 #include "hyperjson/hyperjson_serde.hpp"
 
+#include <array>
 #include <cassert>
 #include <functional>
 #include <iostream>

@@ -9,6 +9,7 @@
 #include "hyperjson/hyperjson_dom.hpp"
 #include "yyjson.h"
 
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
