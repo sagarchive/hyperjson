@@ -32,43 +32,42 @@ next to each run (`tools/bench_meta.py`).
 
 ## Results
 
-Apple M5, Apple Clang, SIMD build unless stated. Above 1.0 hyperjson is faster.
+Apple silicon, Apple Clang, SIMD build unless stated. Above 1.0 hyperjson is faster.
 
 | Workload | hyperjson / yyjson | No-SIMD build |
 | --- | ---: | ---: |
-| Build a tree, canada | 0.99× | 1.19× |
-| Build a tree, citm_catalog | 0.99× | 1.17× |
-| Build a tree, github_events | 1.13× | 1.00× |
-| Build a tree, gsoc-2018 | 1.46× | 1.47× |
-| Build a tree, mesh | 1.00× | 1.12× |
-| Build a tree, records | 0.97× | 1.03× |
-| Build a tree, strings_escape_heavy | 3.64× | 1.40× |
-| Build a tree, tiny_objects | 0.89× | 0.88× |
-| Build a tree, twitter | 1.02× | 0.93× |
-| Build a tree, update-center | 1.13× | 0.97× |
-| Serialize a tree, canada | 1.00× | 0.87× |
-| Serialize a tree, citm_catalog | 1.01× | 1.03× |
-| Serialize a tree, github_events | 1.16× | 1.19× |
-| Serialize a tree, gsoc-2018 | 2.14× | 1.49× |
-| Serialize a tree, mesh | 1.26× | 1.05× |
-| Serialize a tree, records | 1.21× | 1.18× |
-| Serialize a tree, strings_escape_heavy | 1.46× | 1.60× |
-| Serialize a tree, tiny_objects | 0.96× | 1.07× |
-| Serialize a tree, twitter | 1.34× | 1.38× |
-| Serialize a tree, update-center | 1.51× | 1.49× |
-| Struct mapping, user_records | 1.06× | 1.27× |
+| Build a tree, canada | 1.22× | 1.21× |
+| Build a tree, citm_catalog | 1.31× | 1.33× |
+| Build a tree, github_events | 1.29× | 1.28× |
+| Build a tree, gsoc-2018 | 1.80× | 1.72× |
+| Build a tree, mesh | 1.09× | 1.14× |
+| Build a tree, records | 1.13× | 1.20× |
+| Build a tree, strings_escape_heavy | 3.49× | 1.40× |
+| Build a tree, tiny_objects | 1.10× | 1.14× |
+| Build a tree, twitter | 1.16× | 1.16× |
+| Build a tree, update-center | 1.25× | 1.31× |
+| Serialize a tree, canada | 1.31× | 1.16× |
+| Serialize a tree, citm_catalog | 1.19× | 1.18× |
+| Serialize a tree, github_events | 1.31× | 1.30× |
+| Serialize a tree, gsoc-2018 | 2.20× | 1.48× |
+| Serialize a tree, mesh | 1.49× | 1.37× |
+| Serialize a tree, records | 1.34× | 1.33× |
+| Serialize a tree, strings_escape_heavy | 1.46× | 1.58× |
+| Serialize a tree, tiny_objects | 1.16× | 1.24× |
+| Serialize a tree, twitter | 1.63× | 1.55× |
+| Serialize a tree, update-center | 1.96× | 1.88× |
+| Struct mapping, user_records | 1.07× | 1.30× |
 
 Files are described in `bench/gen_corpora.py` (generated) and `make fetch-real` (real-world).
 
 ## Noise between builds
 
-The confidence interval covers sampling noise, not the effect of code placement: changing
-unrelated code moves hot loops relative to cache lines and shifts a workload's ratio by up to
-5.7% between builds. `make bench-layout` measures this by building the unchanged source with
-code at different offsets and link orders. Ratios within about 5% of 1.0 (mesh, twitter,
-canada, citm_catalog, records parsing) are therefore reported as level, whatever one build's interval
-says, and an optimization counts only when its gain exceeds that spread for the workloads it
-targets.
+The confidence interval covers sampling noise, not code placement: changing unrelated code moves
+hot loops relative to cache lines and shifts a workload's ratio by up to 8.4% between builds
+(`records` parsing; most workloads vary by 1% to 5%). `make bench-layout` measures this across
+eight builds with different code offsets and link orders. Every workload stays at or above 1.07×
+of yyjson in the worst of the eight builds (`serde:user_records_10MB` 1.07×, `parse:tiny_objects`
+1.07×, `parse:mesh` 1.08×, `parse:twitter` 1.14×, `write:tiny_objects` 1.12×).
 
 ## Hardware counters
 

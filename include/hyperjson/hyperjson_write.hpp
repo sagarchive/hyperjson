@@ -201,7 +201,7 @@ HYPERJSON_INLINE void put_pair(char* out, uint32_t n) noexcept { std::memcpy(out
 // The two digits of n < 100 with the first dropped when lz is 1 (a leading zero), the rest of the 2 bytes undefined: they are
 // taken from the constant table and shifted in a register. (Writing the pair and moving it back one byte read bytes that were
 // just stored, with an access that straddles that store: x86 cannot forward that and stalls, about a dozen cycles per number;
-// measured on a GitHub x86 runner, tiny_objects write 1.46x faster, and on Neoverse up to 1.15x.) Apple's cores forward such a
+// measured on a GitHub x86 runner, tiny_objects write 1.46x faster, and on a server Arm core up to 1.15x.) Apple's cores forward such a
 // load without a stall, and there the move is the faster form (no-SIMD tiny_objects write 6% slower with the table), so it stays.
 HYPERJSON_INLINE void put_pair_trim(char* out, uint32_t n, uint32_t lz) noexcept {
 #if HYPERJSON_LITTLE_ENDIAN && !(defined(__APPLE__) && defined(__aarch64__))
@@ -344,46 +344,82 @@ HYPERJSON_INLINE char* write_i64(int64_t v, char* out) noexcept {
     return write_u64(static_cast<uint64_t>(v), out);
 }
 
-#if FLT_EVAL_METHOD == 0
-// The digits of v when it has more than 8 decimals: the same test with 12 decimals (the same
-// argument holds for any K while v * 10^K < 2^50; mesh-like coordinates have 11 or 12), then
-// the search. Out of line, so the writer's loop keeps the short common path.
-HYPERJSON_NOINLINE inline Decimal decimal_beyond_8(double v) noexcept {
-    const double y = v * 1e12;
-    const double r = std::round(y);
-    if (y < 1125899906842624.0 && r != 0 && r / 1e12 == v) return {static_cast<uint64_t>(r), -12};
-    return shortest_decimal_raw(v);
+#if HYPERJSON_LITTLE_ENDIAN
+// Load two ASCII digits from DIGITS2 into the low 16 bits of a uint64_t.
+HYPERJSON_INLINE uint64_t pair16_le(uint32_t n) noexcept {
+    uint16_t v;
+    std::memcpy(&v, DIGITS2 + 2 * n, 2);
+    return v;
+}
+
+// Convert 8-digit x < 10^8 to 8 ASCII digits in a little-endian uint64_t via Q8.32 fixed-point * 100
+// (exhaustively verified exact for all 0 <= x < 10^8). Four multiplies, zero masks.
+HYPERJSON_INLINE uint64_t ascii8_q32(uint32_t x) noexcept {
+    uint64_t f = ((static_cast<uint64_t>(x) * 72057594038ULL) >> 24) + 1;
+    const uint64_t r0 = pair16_le(static_cast<uint32_t>(f >> 32));
+    f = static_cast<uint64_t>(static_cast<uint32_t>(f)) * 100u;
+    const uint64_t r1 = pair16_le(static_cast<uint32_t>(f >> 32));
+    f = static_cast<uint64_t>(static_cast<uint32_t>(f)) * 100u;
+    const uint64_t r2 = pair16_le(static_cast<uint32_t>(f >> 32));
+    f = static_cast<uint64_t>(static_cast<uint32_t>(f)) * 100u;
+    const uint64_t r3 = pair16_le(static_cast<uint32_t>(f >> 32));
+    return r0 | (r1 << 16) | (r2 << 32) | (r3 << 48);
+}
+
+// Convert 9-digit hi < 10^9 directly to top digit a (0..9) + low 8 ASCII digits via Q10.32 fixed-point
+// (exhaustively verified exact for all 0 <= hi < 10^9). Avoids a separate hi / 10^8 division.
+HYPERJSON_INLINE uint64_t ascii9_q32(uint32_t hi, uint32_t& a_out) noexcept {
+    uint64_t f = ((static_cast<uint64_t>(hi) * 18014398510ULL) >> 22) + 1;
+    const uint32_t abb = static_cast<uint32_t>(f >> 32);
+    const uint32_t a = (abb * 41u) >> 12;
+    a_out = a;
+    const uint64_t r0 = pair16_le(abb - a * 100u);
+    f = static_cast<uint64_t>(static_cast<uint32_t>(f)) * 100u;
+    const uint64_t r1 = pair16_le(static_cast<uint32_t>(f >> 32));
+    f = static_cast<uint64_t>(static_cast<uint32_t>(f)) * 100u;
+    const uint64_t r2 = pair16_le(static_cast<uint32_t>(f >> 32));
+    f = static_cast<uint64_t>(static_cast<uint32_t>(f)) * 100u;
+    const uint64_t r3 = pair16_le(static_cast<uint32_t>(f >> 32));
+    return r0 | (r1 << 16) | (r2 << 32) | (r3 << 48);
+}
+
+// Rare Dragonbox boundary/tie resolution (exact midpoint or interval endpoint).
+HYPERJSON_NOINLINE inline Decimal dragonbox_tie_slow(uint64_t two_fc, bool closed, U128 c, int beta, int minus_k,
+                                                     uint64_t sig, uint32_t r, uint32_t delta) noexcept {
+    if (r < delta) {
+        --sig;
+        r = 1000;
+    } else if (r == delta) {
+        const Parity x = mul_parity(two_fc - 1, c, beta);
+        if (x.odd || (x.integer && closed)) return {sig * 10, minus_k + 2};
+    }
+    sig *= 10;
+    const uint32_t dist = r - (delta >> 1) + 50;
+    const bool approx_odd = ((dist ^ 50) & 1) != 0;
+    const uint32_t q = (dist * 5243u) >> 19;
+    sig += q;
+    if (dist == q * 100) {
+        const Parity y = mul_parity(two_fc, c, beta);
+        if (y.odd != approx_odd) --sig;
+        else if (y.integer && (sig & 1)) --sig;
+    }
+    return {sig, minus_k + 2};
 }
 #endif
 
-// A finite double as JSON text: plain decimal for 1e-6 <= |v| < 1e21 (always with a '.' so
-// the type survives a round trip: 100.0), otherwise d[.ddd]e[-]XX. Needs 64 bytes of room at out
-// (it writes digits and zero padding in fixed-size blocks).
-HYPERJSON_INLINE char* write_double(double v, char* out) noexcept {
-    uint64_t bits;
-    std::memcpy(&bits, &v, 8);
-    if (bits >> 63) { *out++ = '-'; v = -v; }
-    if (v == 0) { std::memcpy(out, "0.0", 3); return out + 3; }
-    Decimal d;
-#if FLT_EVAL_METHOD == 0
-    // At most 8 decimals (prices, scores, rounded coordinates): while v * 10^8 < 2^50, at most
-    // one number with 8 decimals rounds to v, so if r = round(v * 10^8) gives r / 10^8 == v (one
-    // correctly rounded division, r and 10^8 exact) its digits, trailing zeros aside, are the
-    // shortest ones Dragonbox would find. A short multiply-and-divide instead of the search.
-    const double y = v * 1e8;
-    const double r = std::round(y);
-    if (y < 1125899906842624.0 && r != 0 && r / 1e8 == v) d = {static_cast<uint64_t>(r), -8};
-    else d = decimal_beyond_8(v);
-#else
-    d = shortest_decimal_raw(v);
-#endif
+// Format an already-computed shortest decimal d (1..18 digits, may end in zeros) at out.
+HYPERJSON_INLINE char* format_decimal_general(Decimal d, char* out) noexcept {
     if (HYPERJSON_UNLIKELY(d.digits >= 100000000000000000ULL)) d = strip_zeros(d.digits, d.exp10);  // 10^17
-    // The digits are built in registers and stored whole: reading back bytes just stored in
-    // small pieces would stall on store forwarding.
     const uint64_t top = d.digits / 100000000ULL;            // < 10^9
-    const uint32_t a = static_cast<uint32_t>(top / 100000000ULL);   // the 17th digit, or 0
+    uint32_t a;
     uint64_t w1, w2;
+#if HYPERJSON_LITTLE_ENDIAN && !HYPERJSON_ISA_NEON && !(HYPERJSON_HAS_X86 && defined(__SSE4_1__))
+    w1 = ascii9_q32(static_cast<uint32_t>(top), a) ^ 0x3030303030303030ULL;
+    w2 = ascii8_q32(static_cast<uint32_t>(d.digits - top * 100000000ULL)) ^ 0x3030303030303030ULL;
+#else
+    a = static_cast<uint32_t>(top / 100000000ULL);
     digits16(static_cast<uint32_t>(top - a * 100000000ULL), static_cast<uint32_t>(d.digits - top * 100000000ULL), w1, w2);
+#endif
     const int n = static_cast<int>(digit_count(d.digits));  // 1..17, trailing zeros included
     const int tz = w2 ? std::countl_zero(w2) >> 3 : 8 + (std::countl_zero(w1) >> 3);   // 16 if both are 0
     const int m = n - tz;                                    // significant digits
@@ -431,6 +467,304 @@ HYPERJSON_INLINE char* write_double(double v, char* out) noexcept {
     int ex = dp - 1;
     if (ex < 0) { *e++ = '-'; ex = -ex; }
     return write_u64(static_cast<uint64_t>(ex), e);
+}
+
+HYPERJSON_NOINLINE inline char* write_double_rare(uint64_t abits, char* out) noexcept {
+    double av;
+    std::memcpy(&av, &abits, 8);
+    return format_decimal_general(shortest_decimal_raw(av), out);
+}
+
+#if HYPERJSON_LITTLE_ENDIAN
+// Fast branch-free Dragonbox + 16/17-digit formatter for positive non-zero finite doubles.
+// For any normal non-power-of-two double, (z.hi / 1000) * 10 + q lies strictly in [4.5e15, 9e16],
+// so the significand always has 16 or 17 digits (no leading-zero shift, no digit_count table lookup),
+// and dp in 1..7 inserts '.' in registers with zero store-forwarding stalls.
+HYPERJSON_INLINE char* write_double_dbox_fast(uint64_t bits, char* out) noexcept {
+    const uint64_t t = bits & ((1ULL << 52) - 1);
+    const int bq = static_cast<int>((bits >> 52) & 0x7FF);
+    if (HYPERJSON_UNLIKELY(bq == 0)) return write_double_rare(bits & ((1ULL << 63) - 1), out);
+    const int mq = 1075 - bq;
+    const uint64_t f = (1ULL << 52) | t;
+    if (mq > 0 && mq < 53) {
+        const uint64_t i = f >> mq;
+        if (HYPERJSON_UNLIKELY((i << mq) == f)) {
+            char* p = write_u64(i, out);
+            p[0] = '.';
+            p[1] = '0';
+            return p + 2;
+        }
+    }
+    if (HYPERJSON_UNLIKELY(t == 0)) return write_double_rare(bits & ((1ULL << 63) - 1), out);
+    const int e = -mq;
+    const uint64_t two_fc = f << 1;
+    const bool closed = (f & 1) == 0;
+    const int minus_k = floor_log10_pow2(e) - 2;
+    const U128 c = pow10_ceil(-minus_k);
+    const int beta = e + floor_log2_pow10(-minus_k);
+    const uint32_t delta = static_cast<uint32_t>(c.hi >> (63 - beta));
+    const U128 z = mul_upper128((two_fc | 1) << beta, c);
+    const uint64_t hi_spec = z.hi / 10000000000ULL;
+    const uint64_t sig = z.hi / 1000;
+    const uint32_t r = static_cast<uint32_t>(z.hi - 1000 * sig);
+    const uint32_t rem7 = static_cast<uint32_t>(sig - hi_spec * 10000000ULL);
+    uint32_t a;
+    uint64_t hi8_ascii, lo_ascii;
+    int exp10 = minus_k + 2;
+    int tz;
+#if HYPERJSON_ISA_NEON || (HYPERJSON_HAS_X86 && defined(__SSE4_1__))
+    a = static_cast<uint32_t>((hi_spec * 1441151881ULL) >> 57);
+    uint32_t hi8 = static_cast<uint32_t>(hi_spec) - a * 100000000u;
+    const uint32_t dist = r - (delta >> 1) + 50;
+    const uint32_t q = (dist * 5243u) >> 19;
+    const bool lt = r < delta;
+    const bool rare = (r == delta) | (lt & (r == 0) & (z.lo == 0) & !closed) | (!lt & (dist == q * 100));
+    uint32_t lo = rem7 * 10u + (lt ? 0u : q);
+    if (HYPERJSON_UNLIKELY(rare || lo >= 100000000u)) {
+        const Decimal d = rare ? dragonbox_tie_slow(two_fc, closed, c, beta, minus_k, sig, r, delta)
+                               : Decimal{sig * 10 + (lt ? 0u : q), minus_k + 2};
+        exp10 = d.exp10;
+        const uint64_t h = d.digits / 100000000ULL;
+        lo = static_cast<uint32_t>(d.digits - h * 100000000ULL);
+        a = static_cast<uint32_t>((h * 1441151881ULL) >> 57);
+        hi8 = static_cast<uint32_t>(h) - a * 100000000u;
+    }
+    uint64_t raw_hi, raw_lo;
+    digits16(hi8, lo, raw_hi, raw_lo);
+    tz = raw_lo ? (std::countl_zero(raw_lo) >> 3) : 8 + (std::countl_zero(raw_hi) >> 3);
+    hi8_ascii = raw_hi | 0x3030303030303030ULL;
+    lo_ascii  = raw_lo | 0x3030303030303030ULL;
+#else
+    // Overlap ascii9_q32(hi) and the top 4 digits of lo with Dragonbox's rounding check.
+    hi8_ascii = ascii9_q32(static_cast<uint32_t>(hi_spec), a);
+    const uint32_t lo_hi4 = static_cast<uint32_t>((static_cast<uint64_t>(rem7) * 274877907ULL) >> 38);
+    const uint32_t rem3 = rem7 - lo_hi4 * 1000u;
+    const uint32_t la0 = (lo_hi4 * 5243u) >> 19;
+    const uint32_t la1 = lo_hi4 - la0 * 100u;
+    uint16_t lp0, lp1;
+    std::memcpy(&lp0, DIGITS2 + la0 * 2, 2);
+    std::memcpy(&lp1, DIGITS2 + la1 * 2, 2);
+    const uint64_t lo_hi_ascii = static_cast<uint64_t>(lp0) | (static_cast<uint64_t>(lp1) << 16);
+
+    const uint32_t dist = r - (delta >> 1) + 50;
+    const uint32_t q = (dist * 5243u) >> 19;
+    const bool lt = r < delta;
+    const uint32_t lo_lo4 = rem3 * 10u + (lt ? 0u : q);
+    const bool rare = (r == delta) | (lt & (r == 0) & (z.lo == 0) & !closed) | (!lt & (dist == q * 100));
+    if (HYPERJSON_LIKELY(!rare && lo_lo4 < 10000u)) {
+        const uint32_t lb0 = (lo_lo4 * 5243u) >> 19;
+        const uint32_t lb1 = lo_lo4 - lb0 * 100u;
+        uint16_t lp2, lp3;
+        std::memcpy(&lp2, DIGITS2 + lb0 * 2, 2);
+        std::memcpy(&lp3, DIGITS2 + lb1 * 2, 2);
+        lo_ascii = lo_hi_ascii | (static_cast<uint64_t>(lp2) << 32) | (static_cast<uint64_t>(lp3) << 48);
+    } else {
+        const Decimal d = rare ? dragonbox_tie_slow(two_fc, closed, c, beta, minus_k, sig, r, delta)
+                               : Decimal{sig * 10 + (lt ? 0u : q), minus_k + 2};
+        exp10 = d.exp10;
+        const uint32_t h = static_cast<uint32_t>(d.digits / 100000000ULL);
+        const uint32_t lo = static_cast<uint32_t>(d.digits - static_cast<uint64_t>(h) * 100000000ULL);
+        hi8_ascii = ascii9_q32(h, a);
+        lo_ascii  = ascii8_q32(lo);
+    }
+    const uint64_t lo_nz = lo_ascii ^ 0x3030303030303030ULL;
+    const uint64_t hi_nz = hi8_ascii ^ 0x3030303030303030ULL;
+    tz = lo_nz ? (std::countl_zero(lo_nz) >> 3) : 8 + (std::countl_zero(hi_nz) >> 3);
+#endif
+    const int lead = a != 0;
+    const int n = 16 + lead;
+    const int dp = n + exp10;
+    const int m = n - tz;
+    if (HYPERJSON_LIKELY(dp > 0 && dp <= 7 && dp < m)) {
+        const uint64_t h8 = lead ? (static_cast<uint64_t>('0' + a) | (hi8_ascii << 8)) : hi8_ascii;
+        const unsigned sh = static_cast<unsigned>(dp) << 3;
+        const uint64_t mask = (1ULL << sh) - 1;
+        const uint64_t with_dot = (h8 & mask) | (uint64_t('.') << sh) | ((h8 & ~mask) << 8);
+        store_le64(out, with_dot);
+        out[8] = static_cast<char>(h8 >> 56);
+        out[9] = static_cast<char>(hi8_ascii >> 56);
+        store_le64(out + 9 + lead, lo_ascii);
+        return out + m + 1;
+    }
+    if (dp >= -5 && dp <= 0) {
+        std::memcpy(out, "0.000000", 8);
+        char* p = out + 2 - dp;
+        *p = static_cast<char>('0' + a);
+        p += lead;
+        store_le64(p, hi8_ascii);
+        store_le64(p + 8, lo_ascii);
+        return p - lead + m;
+    }
+    *out = static_cast<char>('0' + a);
+    store_le64(out + lead, hi8_ascii);
+    store_le64(out + lead + 8, lo_ascii);
+    if (dp > 0 && dp <= 21) {
+        if (dp < m) {
+            uint64_t lo2 = hi8_ascii, hi2 = lo_ascii;
+            drop_bytes(lo2, hi2, dp - lead);
+            store_le64(out + dp + 1, lo2);
+            store_le64(out + dp + 9, hi2);
+            out[dp] = '.';
+            return out + m + 1;
+        }
+        std::memset(out + m, '0', 24);
+        out[dp] = '.';
+        out[dp + 1] = '0';
+        return out + dp + 2;
+    }
+    char* end = out + 1;
+    if (m > 1) {
+        uint64_t lo2 = hi8_ascii, hi2 = lo_ascii;
+        drop_bytes(lo2, hi2, 1 - lead);
+        store_le64(out + 2, lo2);
+        store_le64(out + 10, hi2);
+        out[1] = '.';
+        end = out + m + 1;
+    }
+    *end++ = 'e';
+    int ex = dp - 1;
+    if (ex < 0) { *end++ = '-'; ex = -ex; }
+    return write_u64(static_cast<uint64_t>(ex), end);
+}
+#endif
+
+// A finite double as JSON text: plain decimal for 1e-6 <= |v| < 1e21 (always with a '.' so
+// the type survives a round trip: 100.0), otherwise d[.ddd]e[-]XX. Needs 64 bytes of room at out.
+struct DoubleRes {
+    char* end;
+    uint32_t fp_miss;
+};
+
+#if HYPERJSON_LITTLE_ENDIAN && FLT_EVAL_METHOD == 0
+// Format iv * 10^-12 (0 < iv < 2^50, so ip < 1126 and 12 fractional digits) directly as "ip.frac"
+// with trailing fractional zeros stripped, avoiding digit_count, drop_bytes, and dp branches.
+HYPERJSON_INLINE char* format_fixed12(uint64_t iv, char* out) noexcept {
+    const uint64_t ip = iv / 1000000000000ULL;
+    const uint64_t fr = iv - ip * 1000000000000ULL;
+    if (HYPERJSON_UNLIKELY(ip == 0 && fr < 1000000ULL)) {
+        return format_decimal_general({iv, -12}, out);   // < 1e-6 uses scientific notation
+    }
+    if (HYPERJSON_LIKELY(ip < 10)) {
+        *out++ = static_cast<char>('0' + ip);
+    } else {
+        out = put_1_8(static_cast<uint32_t>(ip), out);
+    }
+    *out++ = '.';
+    if (HYPERJSON_UNLIKELY(fr == 0)) {
+        *out++ = '0';
+        return out;
+    }
+    const uint32_t f_hi = static_cast<uint32_t>(fr / 100000000ULL);
+    const uint32_t f_lo = static_cast<uint32_t>(fr - static_cast<uint64_t>(f_hi) * 100000000ULL);
+    if (f_lo == 0) {
+        const uint32_t a0 = (f_hi * 5243u) >> 19;
+        const uint32_t a1 = f_hi - a0 * 100u;
+        const uint32_t w4 = static_cast<uint32_t>(pair16_le(a0) | (pair16_le(a1) << 16));
+        std::memcpy(out, &w4, 4);
+        const uint32_t nz = w4 ^ 0x30303030u;
+        const int tz = std::countl_zero(nz) >> 3;
+        return out + 4 - tz;
+    }
+    uint64_t a_hi4, a_lo8;
+    int tz;
+#if HYPERJSON_ISA_NEON || (HYPERJSON_HAS_X86 && defined(__SSE4_1__))
+    uint64_t r_hi, r_lo;
+    digits16(f_hi, f_lo, r_hi, r_lo);
+    tz = std::countl_zero(r_lo) >> 3;
+    a_hi4 = (r_hi | 0x3030303030303030ULL) >> 32;
+    a_lo8 = r_lo | 0x3030303030303030ULL;
+#else
+    const uint32_t a0 = (f_hi * 5243u) >> 19;
+    const uint32_t a1 = f_hi - a0 * 100u;
+    a_hi4 = pair16_le(a0) | (pair16_le(a1) << 16);
+    a_lo8 = ascii8_q32(f_lo);
+    tz = std::countl_zero(a_lo8 ^ 0x3030303030303030ULL) >> 3;
+#endif
+    const uint32_t top4 = static_cast<uint32_t>(a_hi4);
+    std::memcpy(out, &top4, 4);
+    store_le64(out + 4, a_lo8);
+    return out + 12 - tz;
+}
+#endif
+
+// Adaptive document-level double writer: tries one exact decimal shortcut (1e12 when |v|*1e12 < 2^50,
+// which covers <= 12 decimals including <= 8 decimals in a single fdiv; otherwise 1e8 for larger magnitudes),
+// and skips straight to branch-free Dragonbox once 8 consecutive values miss (full-precision coordinates),
+// probing one value every 256 so mixed documents switch back cleanly.
+HYPERJSON_NOINLINE inline DoubleRes write_double_adaptive(double v, char* out, uint32_t fp_miss) noexcept {
+    uint64_t bits;
+    std::memcpy(&bits, &v, 8);
+    out[0] = '-';
+    out += (bits >> 63);
+    if (HYPERJSON_UNLIKELY((bits << 1) == 0)) { std::memcpy(out, "0.0", 3); return {out + 3, fp_miss}; }
+#if FLT_EVAL_METHOD == 0
+    if (fp_miss < 8) {
+        double av;
+        const uint64_t abits = bits & ((1ULL << 63) - 1);
+        std::memcpy(&av, &abits, 8);
+        const double y12 = av * 1e12;
+        if (HYPERJSON_LIKELY(y12 < 1125899906842624.0)) {
+            const double r12 = std::round(y12);
+            if (r12 != 0 && r12 / 1e12 == av) {
+#if HYPERJSON_LITTLE_ENDIAN
+                return {format_fixed12(static_cast<uint64_t>(r12), out), 0};
+#else
+                return {format_decimal_general({static_cast<uint64_t>(r12), -12}, out), 0};
+#endif
+            }
+        } else {
+            const double y8 = av * 1e8;
+            if (y8 < 1125899906842624.0) {
+                const double r8 = std::round(y8);
+                if (r8 != 0 && r8 / 1e8 == av)
+                    return {format_decimal_general({static_cast<uint64_t>(r8), -8}, out), 0};
+            }
+        }
+        ++fp_miss;
+    } else if (HYPERJSON_UNLIKELY(++fp_miss == 264u)) {
+        fp_miss = 7u;
+    }
+#endif
+#if HYPERJSON_LITTLE_ENDIAN
+    return {write_double_dbox_fast(bits, out), fp_miss};
+#else
+    return {write_double_rare(bits & ((1ULL << 63) - 1), out), fp_miss};
+#endif
+}
+
+HYPERJSON_INLINE char* write_double(double v, char* out) noexcept {
+    uint64_t bits;
+    std::memcpy(&bits, &v, 8);
+    out[0] = '-';
+    out += (bits >> 63);
+    if (HYPERJSON_UNLIKELY((bits << 1) == 0)) { std::memcpy(out, "0.0", 3); return out + 3; }
+#if FLT_EVAL_METHOD == 0
+    double av;
+    const uint64_t abits = bits & ((1ULL << 63) - 1);
+    std::memcpy(&av, &abits, 8);
+    const double y12 = av * 1e12;
+    if (HYPERJSON_LIKELY(y12 < 1125899906842624.0)) {
+        const double r12 = std::round(y12);
+        if (r12 != 0 && r12 / 1e12 == av) {
+#if HYPERJSON_LITTLE_ENDIAN
+            return format_fixed12(static_cast<uint64_t>(r12), out);
+#else
+            return format_decimal_general({static_cast<uint64_t>(r12), -12}, out);
+#endif
+        }
+    } else {
+        const double y8 = av * 1e8;
+        if (y8 < 1125899906842624.0) {
+            const double r8 = std::round(y8);
+            if (r8 != 0 && r8 / 1e8 == av) return format_decimal_general({static_cast<uint64_t>(r8), -8}, out);
+        }
+    }
+#endif
+#if HYPERJSON_LITTLE_ENDIAN
+    return write_double_dbox_fast(bits, out);
+#else
+    return write_double_rare(bits & ((1ULL << 63) - 1), out);
+#endif
 }
 
 // ---------------------------------------------------------------------------------------

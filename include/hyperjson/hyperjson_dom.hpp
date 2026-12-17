@@ -503,8 +503,8 @@ struct TapeBuilder {
 
 // Scanning helpers shared by the single-pass tape builder (detail::spx) and the struct reader (hyperjson_serde.hpp).
 // The single-pass builder's scalar paths (the CJK run loop, the guess at the indentation, integers of 8-19 digits inline, and
-// never handing a document to the staged parser) are used without SIMD, and on NEON outside Apple silicon. On Neoverse a
-// NEON build without them took 8.0 instructions per byte on twitter against 5.8 with them, and gave up on the document
+// never handing a document to the staged parser) are used without SIMD, and on NEON outside Apple silicon. On a server
+// Arm core a NEON build without them took 8.0 instructions per byte on twitter against 5.8 with them, and gave up on the document
 // (twitter parse 0.68 of yyjson, against 0.93 for the build with them). Apple's cores run the staged parser fast and
 // keep the NEON paths. HYPERJSON_SPX_SCALAR_PATHS forces them, for tests.
 #if !HYPERJSON_HAS_SIMD || (HYPERJSON_HAS_NEON && !defined(__APPLE__)) || defined(HYPERJSON_SPX_SCALAR_PATHS)
@@ -680,8 +680,9 @@ inline const uint8_t* scan_string_fast(const uint8_t* p, const uint8_t* end, boo
 #endif
 }
 
-[[gnu::noinline]]
-inline const uint8_t* scan_string_slow(const uint8_t* p, const uint8_t* end, bool& has_escape, Error& err) noexcept {
+template <bool CountEsc>
+HYPERJSON_INLINE const uint8_t* scan_string_slow_impl(const uint8_t* p, const uint8_t* end,
+                                                      bool& has_escape, uint32_t& esc_cnt, Error& err) noexcept {
     while (p < end) {
         uint8_t c = *p;
         if (c == '"') return p;
@@ -692,43 +693,67 @@ inline const uint8_t* scan_string_slow(const uint8_t* p, const uint8_t* end, boo
                     uint64_t x;
                     std::memcpy(&x, p, 8);
                     const uint64_t q = x ^ 0x2222222222222222ULL, b = x ^ 0x5C5C5C5C5C5C5C5CULL;
-                    const uint64_t m = (((x - 0x2020202020202020ULL) & ~x) | ((q - 0x0101010101010101ULL) & ~q) | ((b - 0x0101010101010101ULL) & ~b) | x) & 0x8080808080808080ULL;
+                    const uint64_t m = ((x - 0x2020202020202020ULL) | (q - 0x0101010101010101ULL) | (b - 0x0101010101010101ULL) | x) & 0x8080808080808080ULL;
                     if (m) { p += ctz64(m) >> 3; break; }   // the lowest flagged byte is exact: go straight to it
                     p += 8;
                 }
             }
             continue;
         }
-#if HYPERJSON_SPX_SCALAR
         if constexpr (std::endian::native == std::endian::little) {
-            // Runs of three-byte characters (CJK), four at a time and then one at a time. Leads E0 and ED, with their
-            // narrower second byte, are left to the checks below. p + 3 <= end makes sure this block always advances.
-            if (c >= 0xE1 && c <= 0xEF && c != 0xED && p + 3 <= end) {
-                while (p + 12 <= end) {
-                    uint64_t a;
-                    uint32_t b;
-                    std::memcpy(&a, p, 8);
-                    std::memcpy(&b, p + 8, 4);
-                    if ((a & 0xC0F0C0C0F0C0C0F0ULL) != 0x80E08080E08080E0ULL || (b & 0xC0C0F0C0u) != 0x8080E080u) break;
-                    const uint32_t leads = (static_cast<uint32_t>(a) & 0x000000FFu) | (static_cast<uint32_t>(a >> 16) & 0x0000FF00u)
-                                         | (static_cast<uint32_t>(a >> 32) & 0x00FF0000u) | ((b << 16) & 0xFF000000u);
-                    const uint32_t z0 = leads ^ 0xE0E0E0E0u, zd = leads ^ 0xEDEDEDEDu;   // a zero byte: an E0 or ED lead
-                    if (HYPERJSON_UNLIKELY(((((z0 - 0x01010101u) & ~z0) | ((zd - 0x01010101u) & ~zd)) & 0x80808080u) != 0)) break;
-                    p += 12;
+            // Runs of three-byte UTF-8 (CJK), eight at a time (24 bytes), then four (12 bytes),
+            // then one at a time via a 32-bit word check covering all valid 3-byte sequences (incl. E0/ED).
+            if (c >= 0xE0 && c <= 0xEF && p + 3 <= end) {
+                while (p + 24 <= end) {
+                    uint64_t w0, w1, w2;
+                    std::memcpy(&w0, p, 8);
+                    std::memcpy(&w1, p + 8, 8);
+                    std::memcpy(&w2, p + 16, 8);
+                    if (((w0 & 0xC0F0C0C0F0C0C0F0ULL) ^ 0x80E08080E08080E0ULL)
+                      | ((w1 & 0xF0C0C0F0C0C0F0C0ULL) ^ 0xE08080E08080E080ULL)
+                      | ((w2 & 0xC0C0F0C0C0F0C0C0ULL) ^ 0x8080E08080E08080ULL)) break;
+                    // Lead bytes sit at disjoint byte positions {0,3,6}, {1,4,7}, {2,5}; pack their low nibbles with zero shifts.
+                    const uint64_t ln = (w0 & 0x000F00000F00000FULL)
+                                      | (w1 & 0x0F00000F00000F00ULL)
+                                      | (w2 & 0x00000F00000F0000ULL);
+                    // Reject nibble 0x0 (lead 0xE0) or 0xD (lead 0xED): subtracting 1 from a zero byte borrows into bit 4.
+                    if (HYPERJSON_UNLIKELY((((ln - 0x0101010101010101ULL)
+                                          | ((ln ^ 0x0D0D0D0D0D0D0D0DULL) - 0x0101010101010101ULL))
+                                          & 0x1010101010101010ULL) != 0)) break;
+                    p += 24;
                 }
-                while (p + 3 <= end) {
-                    const uint8_t b0 = p[0];
-                    if (b0 < 0xE1 || b0 > 0xEF || b0 == 0xED) break;
-                    if ((p[1] & 0xC0) != 0x80 || (p[2] & 0xC0) != 0x80) { err = Error::InvalidUtf8; return nullptr; }
+                if (p + 12 <= end) {
+                    uint64_t w0;
+                    uint32_t w1;
+                    std::memcpy(&w0, p, 8);
+                    std::memcpy(&w1, p + 8, 4);
+                    if ((((w0 & 0xC0F0C0C0F0C0C0F0ULL) ^ 0x80E08080E08080E0ULL)
+                       | ((w1 & 0xC0C0F0C0u) ^ 0x8080E080u)) == 0) {
+                        const uint64_t ln = (w0 & 0x000F00000F00000FULL)
+                                          | static_cast<uint64_t>(w1 & 0x0F00u)
+                                          | 0x0100010100010000ULL;
+                        if (HYPERJSON_LIKELY((((ln - 0x0101010101010101ULL)
+                                             | ((ln ^ 0x0D0D0D0D0D0D0D0DULL) - 0x0101010101010101ULL))
+                                             & 0x1010101010101010ULL) == 0)) p += 12;
+                    }
+                }
+                while (p + 4 <= end) {
+                    uint32_t u;
+                    std::memcpy(&u, p, 4);
+                    const uint32_t tmp = u & 0x0000200Fu;
+                    if ((u & 0x00C0C0F0u) != 0x008080E0u || tmp == 0 || tmp == 0x0000200Du) break;
                     p += 3;
                 }
                 if (p < end && *p == '"') return p;
-                continue;
+                if (p >= end) break;
+                c = *p;
+                if (c < 0xE0 || c > 0xEF) continue;
+                // Invalid or truncated 3-byte sequence at *p: fall through to exact validator with updated c.
             }
         }
-#endif
         if (c == '\\') {
             has_escape = true;
+            if constexpr (CountEsc) ++esc_cnt;
             if (++p >= end) { err = Error::UnclosedString; return nullptr; }
             uint8_t e = *p++;
             switch (e) {
@@ -788,6 +813,12 @@ inline const uint8_t* scan_string_slow(const uint8_t* p, const uint8_t* end, boo
     }
     err = Error::UnclosedString;
     return nullptr;
+}
+
+HYPERJSON_NOINLINE
+inline const uint8_t* scan_string_slow(const uint8_t* p, const uint8_t* end, bool& has_escape, Error& err) noexcept {
+    uint32_t dummy = 0;
+    return scan_string_slow_impl<false>(p, end, has_escape, dummy, err);
 }
 
 // The end of a number the parser accepted: the first of , } ] space \n \r \t (what ends_number allows;
@@ -857,19 +888,6 @@ namespace detail::spx {
 inline thread_local size_t g_tried = 0, g_taken = 0;
 #endif
 
-// A newline followed by n - 1 spaces, for n = 1..32: the bytes it should be (p) and which of them count (m), as four little-endian
-// words. Indented text is read by guessing its indent from the nesting depth (see skip_ws below).
-inline constexpr struct IndTab {
-    uint64_t p[33][4] = {}, m[33][4] = {};
-    constexpr IndTab() {
-        for (int n = 1; n <= 32; ++n)
-            for (int b = 0; b < n; ++b) {
-                p[n][b >> 3] |= uint64_t(b == 0 ? 0x0A : 0x20) << (8 * (b & 7));
-                m[n][b >> 3] |= uint64_t(0xFF) << (8 * (b & 7));
-            }
-    }
-} kInd{};
-
 inline constexpr struct WsTab {
     bool v[256] = {};
     constexpr WsTab() { v[' '] = v['\n'] = v['\r'] = v['\t'] = true; }
@@ -888,10 +906,200 @@ struct Frame {
 
 inline constexpr bool kNeverBail = HYPERJSON_SPX_SCALAR;   // see HYPERJSON_SPX_SCALAR
 
+struct StrRes {
+    const uint8_t* end;
+    uint32_t esc_cnt;
+};
+
+HYPERJSON_NOINLINE
+inline StrRes scan_string_slow_spx(const uint8_t* p, const uint8_t* end) noexcept {
+    bool esc = false;
+    uint32_t esc_cnt = 0;
+    Error err = Error::Ok;
+    const uint8_t* r = sp::scan_string_slow_impl<!kNeverBail>(p, end, esc, esc_cnt, err);
+    return {r, kNeverBail ? static_cast<uint32_t>(esc) : esc_cnt};
+}
+
+HYPERJSON_NOINLINE inline StrRes scan_string_fast_spx(const uint8_t* p, const uint8_t* end) noexcept {
+#if defined(HJSON_SP_NEON)
+    const uint8x16_t v_quote = vdupq_n_u8('"');
+    const uint8x16_t v_bs    = vdupq_n_u8('\\');
+    const int8x16_t  v_ctrl  = vdupq_n_s8(0x20);
+    uint8x16_t v = vld1q_u8(p);
+    uint8x16_t spv = vorrq_u8(
+        vorrq_u8(vceqq_u8(v, v_quote), vceqq_u8(v, v_bs)),
+        vcltq_s8(vreinterpretq_s8_u8(v), v_ctrl)
+    );
+    uint64_t mask = vget_lane_u64(
+        vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(spv), 4)), 0
+    );
+    if (mask != 0) [[likely]] {
+        unsigned idx = static_cast<unsigned>(ctz64(mask)) >> 2;
+        const uint8_t* hit = p + idx;
+        if (hit < end && *hit == '"') [[likely]] return {hit, 0u};
+        if (*hit < 0x20) return {nullptr, 0u};
+        return scan_string_slow_spx(hit, end);
+    }
+    p += 16;
+    while (p < end) {
+        uint8x16_t v0 = vld1q_u8(p);
+        uint8x16_t s0 = vorrq_u8(
+            vorrq_u8(vceqq_u8(v0, v_quote), vceqq_u8(v0, v_bs)),
+            vcltq_s8(vreinterpretq_s8_u8(v0), v_ctrl)
+        );
+        uint8x16_t v1 = vld1q_u8(p + 16);
+        uint8x16_t s1 = vorrq_u8(
+            vorrq_u8(vceqq_u8(v1, v_quote), vceqq_u8(v1, v_bs)),
+            vcltq_s8(vreinterpretq_s8_u8(v1), v_ctrl)
+        );
+        if (vmaxvq_u8(vorrq_u8(s0, s1)) != 0) {
+            uint64_t m0 = vget_lane_u64(
+                vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(s0), 4)), 0
+            );
+            if (m0 != 0) {
+                const uint8_t* hit = p + (static_cast<unsigned>(ctz64(m0)) >> 2);
+                if (hit < end && *hit == '"') [[likely]] return {hit, 0u};
+                if (*hit < 0x20) return {nullptr, 0u};
+                return scan_string_slow_spx(hit, end);
+            }
+            uint64_t m1 = vget_lane_u64(
+                vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(s1), 4)), 0
+            );
+            const uint8_t* hit = p + 16 + (static_cast<unsigned>(ctz64(m1)) >> 2);
+            if (hit < end && *hit == '"') [[likely]] return {hit, 0u};
+            if (*hit < 0x20) return {nullptr, 0u};
+            return scan_string_slow_spx(hit, end);
+        }
+        p += 32;
+    }
+    return {nullptr, 0u};
+#elif defined(HJSON_SP_SSE2)
+    const __m128i v_quote = _mm_set1_epi8('"');
+    const __m128i v_bs    = _mm_set1_epi8('\\');
+    const __m128i v_ctrl  = _mm_set1_epi8(0x20);
+    while (p < end) {
+        __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+        __m128i spv = _mm_or_si128(
+            _mm_or_si128(_mm_cmpeq_epi8(v, v_quote), _mm_cmpeq_epi8(v, v_bs)),
+            _mm_cmpgt_epi8(v_ctrl, v)
+        );
+        uint32_t mask = static_cast<uint32_t>(_mm_movemask_epi8(spv));
+        if (mask != 0) [[likely]] {
+            const uint8_t* hit = p + ctz64(mask);
+            if (hit < end && *hit == '"') [[likely]] return {hit, 0u};
+            if (*hit < 0x20) return {nullptr, 0u};
+            return scan_string_slow_spx(hit, end);
+        }
+        p += 16;
+    }
+    return {nullptr, 0u};
+#else
+    if constexpr (std::endian::native == std::endian::little) {
+        constexpr uint64_t kLo = 0x0101010101010101ULL;
+        constexpr uint64_t kHi = 0x8080808080808080ULL;
+        constexpr uint64_t kQt = 0x2222222222222222ULL;
+        constexpr uint64_t kBs = 0x5C5C5C5C5C5C5C5CULL;
+        constexpr uint64_t kSp = 0x2020202020202020ULL;
+        // PaddedBuffer places ' ' then NULs after end, so NUL (< 0x20) always terminates the loop.
+        for (;;) {
+            uint64_t w;
+            std::memcpy(&w, p, 8);
+            const uint64_t q = w ^ kQt;
+            const uint64_t b = w ^ kBs;
+            const uint64_t m = ((w - kSp) | (q - kLo) | (b - kLo) | w) & kHi;
+            if (m != 0) [[likely]] {
+                const uint8_t* hit = p + (ctz64(m) >> 3);
+                if (*hit == '"') [[likely]] return {hit < end ? hit : nullptr, 0u};
+                if (*hit < 0x20) return {nullptr, 0u};
+                return scan_string_slow_spx(hit, end);
+            }
+            p += 8;
+        }
+    } else {
+        while (p < end) {
+            uint8_t c = *p;
+            if (c == '"') return {p, 0u};
+            if (c == '\\' || c < 0x20 || c >= 0x80) return scan_string_slow_spx(p, end);
+            ++p;
+        }
+        return {nullptr, 0u};
+    }
+#endif
+}
+
+HYPERJSON_NOINLINE
+inline bool put_escaped_slow(TapeBuilder<false>& b, uint64_t* w, uint64_t cnt,
+                             const uint8_t* s, size_t n, bool key) noexcept {
+    b.w = w;
+    b.cnt = cnt;
+    const std::string_view sv(reinterpret_cast<const char*>(s), n);
+    if (key) b.on_key(sv, true); else b.on_string(sv, true);
+    return b.err == Error::Ok;
+}
+
+struct NumSlowRes {
+    const uint8_t* cur;
+    uint64_t* w;
+};
+
+HYPERJSON_NOINLINE
+inline NumSlowRes parse_number_slow(const uint8_t* start, const uint8_t* buf, uint64_t* w) noexcept {
+    Number n;
+    if (HYPERJSON_UNLIKELY(parse_number(reinterpret_cast<const char*>(start), n) != Error::Ok)) return {nullptr, w};
+    const uint8_t* e = sp::number_end(start);
+    if (n.kind == NumKind::Int64) {
+        if (HYPERJSON_LIKELY(static_cast<uint64_t>(n.i) + (1ULL << 55) < (1ULL << 56))) {
+            *w++ = detail::make_tag(detail::T_INT, static_cast<uint64_t>(n.i) & detail::kPayloadMask);
+        } else {
+            *w++ = detail::make_tag(detail::T_INT64, 0);
+            *w++ = static_cast<uint64_t>(n.i);
+        }
+    } else if (n.kind == NumKind::UInt64) {
+        *w++ = detail::make_tag(detail::T_UINT64, 0);
+        *w++ = n.u;
+    } else {
+        *w++ = detail::make_tag(detail::T_DOUBLE, static_cast<uint64_t>(start - buf) & detail::kOffMask);
+        std::memcpy(w++, &n.d, 8);
+    }
+    return {e, w};
+}
+
+struct SpxCtx {
+    TapeBuilder<false>& b;
+    const uint8_t* end;
+    Frame* limit;
+    Frame* hi;
+    size_t debt;
+    uint8_t ind;
+    bool ws_long;
+};
+
+HYPERJSON_NOINLINE
+inline const uint8_t* skip_ws_fallback(const uint8_t* cur, size_t lvl, SpxCtx& ctx) noexcept {
+    const uint8_t* const b0 = cur;
+    const uint8_t* const end = ctx.end;
+    auto learn = [&]() HYPERJSON_LAMBDA_INLINE {
+        const size_t run = static_cast<size_t>(cur - b0);
+        if (*b0 == '\n' && lvl != 0 && run - 1 != static_cast<size_t>(ctx.ind) * lvl && (run - 1) % lvl == 0 && (run - 1) / lvl <= 15)
+            ctx.ind = static_cast<uint8_t>((run - 1) / lvl);
+    };
+    if (ctx.ws_long) {
+        cur = sp::skip_ws_slow(cur, end);
+        ctx.ws_long = cur - b0 > 8;
+        learn();
+        return cur;
+    }
+    const uint8_t* const lim = cur + 8;
+    do ++cur; while (kWsTab.v[*cur] && cur < lim);
+    if (HYPERJSON_UNLIKELY(cur == lim && kWsTab.v[*cur])) { cur = sp::skip_ws_slow(cur, end); ctx.ws_long = true; }
+    if (cur > end) cur = end;
+    learn();
+    return cur;
+}
+
 [[gnu::noinline]]
 inline bool parse(TapeBuilder<false>& b, const uint8_t* const buf, const size_t len, const size_t max_depth, const uint8_t* const begin) noexcept {
     const uint8_t* cur = begin;   // the first byte that is not whitespace
-    const uint8_t* const end = buf + len;
     uint64_t* const t = b.t;
     uint64_t* w = b.w;
     uint64_t cnt = 0;                        // children of the open container (keys and values)
@@ -899,46 +1107,20 @@ inline bool parse(TapeBuilder<false>& b, const uint8_t* const buf, const size_t 
     Frame* const st = reinterpret_cast<Frame*>(b.st);
     static_assert(sizeof(Frame) == sizeof(TapeBuilder<false>::Frame), "frames share the builder's stack memory");
     Frame* sp = st;
-    Frame* hi = st;
     const size_t room = static_cast<size_t>(b.st_end - b.st);
-    Frame* const limit = st + (max_depth < room ? max_depth : room);
-    bool esc = false;
-    Error err = Error::Ok;
+    SpxCtx ctx{b, buf + len, st + (max_depth < room ? max_depth : room), st, 0, 0, false};
     uint8_t c;
-    const uint8_t* k;
     const uint8_t* start;
-    [[maybe_unused]] uint8_t ind = 0;          // the spaces per nesting level in indented text, as last seen
-    [[maybe_unused]] bool ws_long = false;                      // was the last run of whitespace long?
-    bool long_key = false, long_val = false;   // was the last key / value string 16 bytes or more?
-    size_t debt = 0;                           // slow-path work so far, in bytes of text it would take the staged parser
-    // false: too much of the work is slow, hand the document to the staged parser
+    uint64_t num_val = 0;
+    bool num_neg = false;
+    // false: escape-heavy document where Stage 1 SIMD escape scanning beats single-pass
     auto slow = [&](size_t cost) HYPERJSON_LAMBDA_INLINE -> bool {
-        debt += cost;
+        if constexpr (kNeverBail) { (void)cost; return true; }
+        ctx.debt += cost;
         const size_t seen = static_cast<size_t>(cur - buf);
-        if constexpr (kNeverBail) { (void)seen; return true; }
-        return !(seen >= 1024 && debt * 3 > seen);
+        return !(seen >= 2048 && ctx.debt * 2 > seen);
     };
 
-    // A string body starting at s (after the opening quote): the closing quote, or nullptr.
-    auto scan_str = [&](const uint8_t* s, bool& is_long) HYPERJSON_LAMBDA_INLINE -> const uint8_t* {
-        esc = false;
-        const uint8_t* const s0 = s;
-        if (!is_long) {
-            for (const uint8_t* const lim = s + 16; s < lim; ++s) {
-                const uint8_t x = *s;
-                if (kStrStop.v[x]) {
-                    if (HYPERJSON_LIKELY(x == '"')) return s < end ? s : nullptr;
-                    const uint8_t* const r = sp::scan_string_slow(s, end, esc, err);
-                    if (r && !slow(8 * static_cast<size_t>(r - s0))) return nullptr;
-                    return r;
-                }
-            }
-        }
-        const uint8_t* const r = sp::scan_string_fast(s, end, esc, err);
-        is_long = r == nullptr || r - s0 >= 16;
-        if (is_long && r && r - s0 < 4096 && !slow(static_cast<size_t>(r - s0))) return nullptr;   // medium strings: the staged parser finds their ends in parallel
-        return r;
-    };
     auto put_plain = [&](const uint8_t* s, size_t n) HYPERJSON_LAMBDA_INLINE {
         const uint64_t off = static_cast<uint64_t>(s - buf);
         ++cnt;
@@ -948,6 +1130,95 @@ inline bool parse(TapeBuilder<false>& b, const uint8_t* const buf, const size_t 
             *w++ = detail::make_tag(detail::T_STRL, off);
             *w++ = n;
         }
+    };
+    auto put_escaped = [&](const uint8_t* s, size_t n, bool key) HYPERJSON_LAMBDA_INLINE -> bool {
+        if (!put_escaped_slow(ctx.b, w, cnt, s, n, key)) return false;
+        w = ctx.b.w;
+        cnt = ctx.b.cnt;
+        return true;
+    };
+    // Scan string starting at s (after opening quote), emit its tape entry, and advance cur past closing quote.
+    // Checks bytes 0..1 for 0-1 byte strings, then scans 8 bytes at a time via SWAR with predicted bit-test exits
+    // (avoiding both kStrStop load-port saturation on >=8B strings and ctz64 data-to-address stalls on short strings).
+    auto read_str = [&](const uint8_t* s, bool is_key) HYPERJSON_LAMBDA_INLINE -> bool {
+        const uint8_t* const s0 = s;
+        uint8_t x;
+        if constexpr (std::endian::native == std::endian::little) {
+            constexpr uint64_t kLo = 0x0101010101010101ULL;
+            constexpr uint64_t kHi = 0x8080808080808080ULL;
+            constexpr uint64_t kQt = 0x2222222222222222ULL;
+            constexpr uint64_t kBs = 0x5C5C5C5C5C5C5C5CULL;
+            constexpr uint64_t kSp = 0x2020202020202020ULL;
+            if (HYPERJSON_UNLIKELY(kStrStop.v[s[0]])) { x = s[0]; goto hit; }
+            if (HYPERJSON_UNLIKELY(kStrStop.v[s[1]])) { s += 1; x = *s; goto hit; }
+            s += 2;
+            uint64_t w, m;
+            std::memcpy(&w, s, 8);
+            {
+                const uint64_t q = w ^ kQt, b = w ^ kBs;
+                m = ((w - kSp) | (q - kLo) | (b - kLo) | w) & kHi;
+            }
+            if (m == 0) {
+                s += 8;
+                for (int iter = 0; iter < 3; ++iter) {
+                    std::memcpy(&w, s, 8);
+                    const uint64_t q = w ^ kQt, b = w ^ kBs;
+                    m = ((w - kSp) | (q - kLo) | (b - kLo) | w) & kHi;
+                    if (m != 0) goto swar_hit;
+                    s += 8;
+                }
+                const StrRes r = scan_string_fast_spx(s, ctx.end);
+                if (HYPERJSON_UNLIKELY(!r.end)) return false;
+                const size_t n = static_cast<size_t>(r.end - s0);
+                if (HYPERJSON_UNLIKELY(r.esc_cnt != 0)) {
+                    if (!slow(static_cast<size_t>(r.esc_cnt) * 24) || !put_escaped(s0, n, is_key)) return false;
+                } else {
+                    put_plain(s0, n);
+                }
+                cur = r.end + 1;
+                return true;
+            }
+        swar_hit:
+            if (m & (1ULL << 7))  { x = static_cast<uint8_t>(w);               goto hit; }
+            if (m & (1ULL << 15)) { s += 1; x = static_cast<uint8_t>(w >> 8);  goto hit; }
+            if (m & (1ULL << 23)) { s += 2; x = static_cast<uint8_t>(w >> 16); goto hit; }
+            if (m & (1ULL << 31)) { s += 3; x = static_cast<uint8_t>(w >> 24); goto hit; }
+            if (m & (1ULL << 39)) { s += 4; x = static_cast<uint8_t>(w >> 32); goto hit; }
+            if (m & (1ULL << 47)) { s += 5; x = static_cast<uint8_t>(w >> 40); goto hit; }
+            if (m & (1ULL << 55)) { s += 6; x = static_cast<uint8_t>(w >> 48); goto hit; }
+            s += 7; x = static_cast<uint8_t>(w >> 56); goto hit;
+        } else {
+            for (const uint8_t* const lim = s + 16; s < lim; ++s) {
+                x = *s;
+                if (kStrStop.v[x]) goto hit;
+            }
+            const StrRes r = scan_string_fast_spx(s, ctx.end);
+            if (HYPERJSON_UNLIKELY(!r.end)) return false;
+            const size_t n = static_cast<size_t>(r.end - s0);
+            if (HYPERJSON_LIKELY(r.esc_cnt == 0)) put_plain(s0, n);
+            else if (!slow(static_cast<size_t>(r.esc_cnt) * 24) || !put_escaped(s0, n, is_key)) return false;
+            cur = r.end + 1;
+            return true;
+        }
+    hit:
+        if (HYPERJSON_LIKELY(x == '"')) {
+            // PaddedBuffer places ' ' then NULs after end, so '"' before any stop byte is in bounds and < 16 bytes.
+            const size_t n = static_cast<size_t>(s - s0);
+            ++cnt;
+            *w++ = detail::make_tag(detail::T_STR, (static_cast<uint64_t>(n) << 36) | static_cast<uint64_t>(s0 - buf));
+            cur = s + 1;
+            return true;
+        }
+        const StrRes r = scan_string_slow_spx(s, ctx.end);
+        if (HYPERJSON_UNLIKELY(!r.end)) return false;
+        const size_t n = static_cast<size_t>(r.end - s0);
+        if (HYPERJSON_UNLIKELY(r.esc_cnt != 0)) {
+            if (!slow(static_cast<size_t>(r.esc_cnt) * 24) || !put_escaped(s0, n, is_key)) return false;
+        } else {
+            put_plain(s0, n);
+        }
+        cur = r.end + 1;
+        return true;
     };
     auto put_int = [&](int64_t v) HYPERJSON_LAMBDA_INLINE {
         ++cnt;
@@ -959,114 +1230,85 @@ inline bool parse(TapeBuilder<false>& b, const uint8_t* const buf, const size_t 
         }
     };
     auto open = [&](uint8_t type, bool obj) HYPERJSON_LAMBDA_INLINE -> bool {
-        if (HYPERJSON_UNLIKELY(sp >= limit)) return false;
+        if (HYPERJSON_UNLIKELY(sp >= ctx.limit)) return false;
         ++cnt;
         sp->start = w;
         sp->ck = (cnt << 1) | static_cast<uint64_t>(in_obj);
         ++sp;
-        hi = sp > hi ? sp : hi;
+        if (HYPERJSON_UNLIKELY(sp > ctx.hi)) ctx.hi = sp;
         cnt = 0;
         in_obj = obj;
         *w++ = detail::make_tag(type, 0);
         return true;
     };
     auto put_empty = [&](uint8_t type, uint8_t end_type) HYPERJSON_LAMBDA_INLINE -> bool {
-        if (HYPERJSON_UNLIKELY(sp >= limit)) return false;
+        if (HYPERJSON_UNLIKELY(sp >= ctx.limit)) return false;
         ++cnt;
         *w = detail::make_tag(type, static_cast<uint64_t>(w - t) + 1);
         ++w;
         *w++ = detail::make_tag(end_type, 0);
         return true;
     };
-    // The rare string with escapes goes through the builder (decoded or lazy), which keeps the tape rules in one place.
-    auto put_escaped = [&](const uint8_t* s, size_t n, bool key) -> bool {
-        b.w = w;
-        b.cnt = cnt;
-        const std::string_view sv(reinterpret_cast<const char*>(s), n);
-        if (key) b.on_key(sv, true); else b.on_string(sv, true);
-        w = b.w;
-        cnt = b.cnt;
-        return b.err == Error::Ok;
-    };
     const auto depth = [&]() HYPERJSON_LAMBDA_INLINE { return static_cast<size_t>(sp - st); };   // open containers
-    // lvl: the nesting level the text that follows is indented to, if it is indented. In indented text the whitespace before a token
-    // is a newline and lvl * (the spaces per level) spaces, so its length is known from the depth, with no data on the way to the next token's
-    // address: the guess is checked against the bytes with two word compares, and anything else is skipped as before.
-    auto skip_ws = [&]([[maybe_unused]] size_t lvl) HYPERJSON_LAMBDA_INLINE -> bool {
-        if (HYPERJSON_UNLIKELY(*cur <= ' ')) {
-#if HYPERJSON_SPX_SCALAR
-            if (cur[1] > ' ' && sp::is_ws(*cur)) { ++cur; return true; }   // a single space (": ") or newline: no call
-            if (!sp::is_ws(*cur)) return true;
-            {
-                const size_t n = 1 + static_cast<size_t>(ind) * lvl;
-                if (HYPERJSON_LIKELY(n <= 32)) {
-                    uint64_t x = (load_le64(cur) ^ kInd.p[n][0]) & kInd.m[n][0];
-                    x |= (load_le64(cur + 8) ^ kInd.p[n][1]) & kInd.m[n][1];
-                    if (n > 16) {
-                        x |= (load_le64(cur + 16) ^ kInd.p[n][2]) & kInd.m[n][2];
-                        x |= (load_le64(cur + 24) ^ kInd.p[n][3]) & kInd.m[n][3];
-                    }
-                    if (HYPERJSON_LIKELY(x == 0 && cur[n] > ' ')) { cur += n; return true; }
+    auto skip_ws_body = [&](size_t lvl) HYPERJSON_LAMBDA_INLINE {
+        // Precondition: *cur <= ' '.
+        const uint8_t c0 = *cur;
+        if (c0 == ' ' && cur[1] > ' ') { ++cur; return; }   // single space (", ", ": ")
+        if (HYPERJSON_LIKELY(c0 == '\n')) {
+            if constexpr (std::endian::native == std::endian::little) {
+                const size_t n = 1 + static_cast<size_t>(ctx.ind) * lvl;
+                constexpr uint64_t kNlSp7 = 0x202020202020200AULL;
+                constexpr uint64_t kSp8   = 0x2020202020202020ULL;
+                if (HYPERJSON_LIKELY(n <= 16)) {
+                    const uint64_t w0 = load_le64(cur) ^ kNlSp7;
+                    const uint64_t x = (n >= 8)
+                        ? (w0 | (load_le64(cur + n - 8) ^ kSp8))
+                        : (w0 << ((8u - static_cast<unsigned>(n)) << 3));
+                    if (HYPERJSON_LIKELY(x == 0 && cur[n] > ' ')) { cur += n; return; }
+                } else if (HYPERJSON_LIKELY(n <= 32)) {
+                    uint64_t x = (load_le64(cur) ^ kNlSp7) | (load_le64(cur + 8) ^ kSp8) | (load_le64(cur + n - 8) ^ kSp8);
+                    if (n > 24) x |= load_le64(cur + 16) ^ kSp8;
+                    if (HYPERJSON_LIKELY(x == 0 && cur[n] > ' ')) { cur += n; return; }
                 }
-                const uint8_t* const b0 = cur;
-                auto learn = [&]() HYPERJSON_LAMBDA_INLINE {   // an indented line that was not as guessed: take its spaces per level from here
-                    const size_t run = static_cast<size_t>(cur - b0);
-                    if (*b0 == '\n' && lvl != 0 && run - 1 != static_cast<size_t>(ind) * lvl && (run - 1) % lvl == 0 && (run - 1) / lvl <= 15)
-                        ind = static_cast<uint8_t>((run - 1) / lvl);
-                };
-                // Short runs (indentation of a few levels) a byte at a time, which the branch predictor follows; after a long run, words.
-                if (ws_long) {
-                    cur = sp::skip_ws_slow(cur, end);
-                    ws_long = cur - b0 > 8;
-                    learn();
-                    return true;
-                }
-                const uint8_t* const lim = cur + 8;
-                do ++cur; while (kWsTab.v[*cur] && cur < lim);
-                if (HYPERJSON_UNLIKELY(cur == lim && kWsTab.v[*cur])) { cur = sp::skip_ws_slow(cur, end); ws_long = true; }
-                if (cur > end) cur = end;
-                learn();
-                return true;
             }
-#endif
-            const uint8_t* const before = cur;
-            cur = sp::skip_ws_slow(cur, end);
-            return cur >= end || slow(16 + 6 * static_cast<size_t>(cur - before));   // (the end of the text is not whitespace to be paid for)
+            if (cur[1] > ' ') { ++cur; return; }
+        } else {
+            if (HYPERJSON_UNLIKELY(!kWsTab.v[c0])) return;
+            if (cur[1] > ' ') { ++cur; return; }
         }
-        return true;
+        cur = skip_ws_fallback(cur, lvl, ctx);
+    };
+    auto skip_ws = [&](size_t lvl) HYPERJSON_LAMBDA_INLINE {
+        if (HYPERJSON_UNLIKELY(*cur <= ' ')) skip_ws_body(lvl);
     };
 
-    if (HYPERJSON_UNLIKELY(cur >= end || (*cur != '{' && *cur != '['))) return false;
+    if (HYPERJSON_UNLIKELY(cur >= ctx.end || (*cur != '{' && *cur != '['))) return false;
 
 value:   // cur at the first byte of a value
     c = *cur;
     if (c == '"') {
-        k = scan_str(cur + 1, long_val);
-        if (HYPERJSON_UNLIKELY(!k)) return false;
-        if (HYPERJSON_LIKELY(!esc)) put_plain(cur + 1, static_cast<size_t>(k - (cur + 1)));
-        else if (!put_escaped(cur + 1, static_cast<size_t>(k - (cur + 1)), false)) return false;
-        cur = k + 1;
+        if (HYPERJSON_UNLIKELY(!read_str(cur + 1, false))) return false;
         goto after_value;
     }
     if (static_cast<uint8_t>(c - '0') <= 9 || c == '-') {
         // Short numbers are read a byte at a time: the loop exits are predicted, so the next token's
         // address does not wait on loaded data. Anything long or unusual goes to the strict parser.
         start = cur;
-        const bool neg = c == '-';
-        cur += neg;
+        num_neg = c == '-';
+        cur += num_neg;
         const uint8_t d0 = static_cast<uint8_t>(*cur - '0');
-        if (HYPERJSON_UNLIKELY(d0 > 9)) goto number_full;
-        uint64_t val = d0;
-        ++cur;
-        uint8_t d = static_cast<uint8_t>(*cur - '0');
-        if (d0 == 0) {
-            if (HYPERJSON_UNLIKELY(d <= 9)) goto number_full;   // a leading zero: the strict parser rejects it
-        } else if (d <= 9) {
-            const uint8_t* const lim = cur + 6;                 // up to 7 integer digits
-            do { val = val * 10 + d; ++cur; d = static_cast<uint8_t>(*cur - '0'); } while (d <= 9 && cur < lim);
-            if (d <= 9) {
-#if HYPERJSON_SPX_SCALAR   // 8 to 19 digits: up to three 8-byte words (SIMD builds read those in parse_number)
-                const uint8_t* const ds = cur - 7;
+        if (HYPERJSON_LIKELY(static_cast<uint8_t>(d0 - 1) < 9)) {
+            uint64_t val = d0;
+            uint64_t d;
+            if ((d = static_cast<uint8_t>(cur[1] - '0')) <= 9) { val = val * 10 + d;
+            if ((d = static_cast<uint8_t>(cur[2] - '0')) <= 9) { val = val * 10 + d;
+            if ((d = static_cast<uint8_t>(cur[3] - '0')) <= 9) { val = val * 10 + d;
+            if ((d = static_cast<uint8_t>(cur[4] - '0')) <= 9) { val = val * 10 + d;
+            if ((d = static_cast<uint8_t>(cur[5] - '0')) <= 9) { val = val * 10 + d;
+            if ((d = static_cast<uint8_t>(cur[6] - '0')) <= 9) { val = val * 10 + d;
+            if ((d = static_cast<uint8_t>(cur[7] - '0')) <= 9) {
+                // 8 to 19 digits: up to three 8-byte words via SWAR.
+                const uint8_t* const ds = cur;
                 const uint64_t b2 = load_le64(ds + 8);
                 const uint64_t nb = ((b2 + 0x4646464646464646ULL) | (b2 - 0x3030303030303030ULL)) & 0x8080808080808080ULL;
                 uint64_t mag = parse_8_digits_swar(load_le64(ds));
@@ -1084,35 +1326,57 @@ value:   // cur at the first byte of a value
                     if (lc) mag = mag * POW10_U64[lc] + chunk_value(c2, lc);
                     e = ds + 16 + lc;
                 }
-                if (HYPERJSON_LIKELY(ends_number(static_cast<char>(*e)) && mag <= (neg ? 1ULL << 63 : static_cast<uint64_t>(INT64_MAX)))) {
-                    put_int(neg ? static_cast<int64_t>(0 - mag) : static_cast<int64_t>(mag));
+                if (HYPERJSON_LIKELY(ends_number(static_cast<char>(*e)) && mag <= (num_neg ? 1ULL << 63 : static_cast<uint64_t>(INT64_MAX)))) {
+                    put_int(num_neg ? static_cast<int64_t>(0 - mag) : static_cast<int64_t>(mag));
                     cur = e;
                     goto after_value;
                 }
-#endif
                 goto number_full;
+            } else cur += 7;
+            } else cur += 6;
+            } else cur += 5;
+            } else cur += 4;
+            } else cur += 3;
+            } else cur += 2;
+            } else cur += 1;
+            const uint8_t sep = *cur;
+            if (HYPERJSON_LIKELY(sep != '.' && (sep | 0x20) != 'e')) {
+                ++cnt;
+                *w++ = detail::make_tag(detail::T_INT, static_cast<uint64_t>(num_neg ? -static_cast<int64_t>(val) : static_cast<int64_t>(val)) & detail::kPayloadMask);
+                goto after_value;
             }
+            num_val = val;
+            if (sep == '.') goto num_frac;
+            goto number_full;
         }
-        if (*cur != '.') {
-            if (HYPERJSON_UNLIKELY((*cur | 0x20) == 'e' || (neg && val == 0))) goto number_full;   // an exponent; "-0" is a double
-            ++cnt;
-            *w++ = detail::make_tag(detail::T_INT, static_cast<uint64_t>(neg ? -static_cast<int64_t>(val) : static_cast<int64_t>(val)) & detail::kPayloadMask);
-            goto after_value;
-        }
+        if (HYPERJSON_UNLIKELY(d0 != 0)) goto number_full;
+        ++cur;
+        if (HYPERJSON_UNLIKELY(static_cast<uint8_t>(*cur - '0') <= 9)) goto number_full;   // leading zero
+        num_val = 0;
+        if (*cur == '.') goto num_frac;
+        if (HYPERJSON_UNLIKELY((*cur | 0x20) == 'e' || num_neg)) goto number_full;   // exponent or "-0"
+        ++cnt;
+        *w++ = detail::make_tag(detail::T_INT, 0);
+        goto after_value;
+    num_frac:
 #if !defined(FLT_EVAL_METHOD) || FLT_EVAL_METHOD == 0
         {   // int.frac with at most 7 digits each: all digits as one integer below 10^14, one exact division (Clinger)
             ++cur;
             const uint8_t* const fs = cur;
-            d = static_cast<uint8_t>(*cur - '0');
+            uint64_t d = static_cast<uint8_t>(*cur - '0');
             if (HYPERJSON_UNLIKELY(d > 9)) goto number_full;
-            uint64_t fr = 0;
-            const uint8_t* const flim = fs + 7;
-            do { fr = fr * 10 + d; ++cur; d = static_cast<uint8_t>(*cur - '0'); } while (d <= 9 && cur < flim);
-            if (HYPERJSON_UNLIKELY(d <= 9)) {
+            uint64_t fr = d;
+            if ((d = static_cast<uint8_t>(fs[1] - '0')) <= 9) { fr = fr * 10 + d;
+            if ((d = static_cast<uint8_t>(fs[2] - '0')) <= 9) { fr = fr * 10 + d;
+            if ((d = static_cast<uint8_t>(fs[3] - '0')) <= 9) { fr = fr * 10 + d;
+            if ((d = static_cast<uint8_t>(fs[4] - '0')) <= 9) { fr = fr * 10 + d;
+            if ((d = static_cast<uint8_t>(fs[5] - '0')) <= 9) { fr = fr * 10 + d;
+            if ((d = static_cast<uint8_t>(fs[6] - '0')) <= 9) { fr = fr * 10 + d;
+            if ((d = static_cast<uint8_t>(fs[7] - '0')) <= 9) {
                 // eight or more fraction digits: one fixed window
                 double v;
-                if (val < 1000) {
-                    if (const uint8_t* const e = sp::decimal_window(fs, val, neg, v)) {
+                if (num_val < 1000) {
+                    if (const uint8_t* const e = sp::decimal_window(fs, num_val, num_neg, v)) {
                         cur = e;
                         ++cnt;
                         *w++ = detail::make_tag(detail::T_DOUBLE, static_cast<uint64_t>(start - buf) & detail::kOffMask);
@@ -1121,10 +1385,16 @@ value:   // cur at the first byte of a value
                     }
                 }
                 goto number_full;
-            }
+            } else cur = fs + 7;
+            } else cur = fs + 6;
+            } else cur = fs + 5;
+            } else cur = fs + 4;
+            } else cur = fs + 3;
+            } else cur = fs + 2;
+            } else cur = fs + 1;
             if (HYPERJSON_UNLIKELY((*cur | 0x20) == 'e')) goto number_full;
             const unsigned nf = static_cast<unsigned>(cur - fs);
-            const double v = clinger(val * POW10_U64[nf] + fr, nf, neg);
+            const double v = clinger(num_val * POW10_U64[nf] + fr, nf, num_neg);
             ++cnt;
             *w++ = detail::make_tag(detail::T_DOUBLE, static_cast<uint64_t>(start - buf) & detail::kOffMask);
             std::memcpy(w++, &v, 8);
@@ -1135,10 +1405,16 @@ value:   // cur at the first byte of a value
     }
     if (c == '{') {
         ++cur;
-        if (HYPERJSON_UNLIKELY(!skip_ws(depth() + 1))) return false;
+    open_obj:
+        if (HYPERJSON_LIKELY(*cur == '"')) {
+            if (!open(detail::T_OBJ, true)) return false;
+            goto obj_key_quote;
+        }
+        skip_ws(depth() + 1);
         if (*cur == '}') {
             if (!put_empty(detail::T_OBJ, detail::T_OBJ_END)) return false;
             ++cur;
+            if (HYPERJSON_UNLIKELY(sp == st)) goto done;
             goto after_value;
         }
         if (!open(detail::T_OBJ, true)) return false;
@@ -1146,10 +1422,11 @@ value:   // cur at the first byte of a value
     }
     if (c == '[') {
         ++cur;
-        if (HYPERJSON_UNLIKELY(!skip_ws(depth() + 1))) return false;
+        if (HYPERJSON_UNLIKELY(*cur <= ' ')) skip_ws_body(depth() + 1);
         if (*cur == ']') {
             if (!put_empty(detail::T_ARR, detail::T_ARR_END)) return false;
             ++cur;
+            if (HYPERJSON_UNLIKELY(sp == st)) goto done;
             goto after_value;
         }
         if (!open(detail::T_ARR, false)) return false;
@@ -1185,49 +1462,57 @@ value:   // cur at the first byte of a value
     return false;
 
 number_full: {   // anything but a short integer: the strict number grammar, then where the token ends
-    if (HYPERJSON_UNLIKELY(!slow(15))) return false;
-    Number n;
-    if (HYPERJSON_UNLIKELY(parse_number(reinterpret_cast<const char*>(start), n) != Error::Ok)) return false;
-    cur = sp::number_end(start);
-    if (n.kind == NumKind::Int64) {
-        put_int(n.i);
-    } else if (n.kind == NumKind::UInt64) {
-        ++cnt;
-        *w++ = detail::make_tag(detail::T_UINT64, 0);
-        *w++ = n.u;
-    } else {
-        ++cnt;
-        *w++ = detail::make_tag(detail::T_DOUBLE, static_cast<uint64_t>(start - buf) & detail::kOffMask);   // where the text started, for original_numbers
-        std::memcpy(w++, &n.d, 8);
-    }
+    const NumSlowRes nr = parse_number_slow(start, buf, w);
+    if (HYPERJSON_UNLIKELY(!nr.cur)) return false;
+    cur = nr.cur;
+    w = nr.w;
+    ++cnt;
     goto after_value;
 }
 
 obj_key:
-    if (HYPERJSON_UNLIKELY(!skip_ws(depth()))) return false;
+    if constexpr (std::endian::native == std::endian::little) {
+        if (HYPERJSON_LIKELY(*cur == '\n')) {
+            const size_t n = 1 + static_cast<size_t>(ctx.ind) * depth();
+            if (HYPERJSON_LIKELY(n <= 16)) {
+                constexpr uint64_t kNlSp7 = 0x202020202020200AULL;
+                constexpr uint64_t kSp8   = 0x2020202020202020ULL;
+                const uint64_t w0 = load_le64(cur) ^ kNlSp7;
+                const uint64_t x = (n >= 8)
+                    ? (w0 | (load_le64(cur + n - 8) ^ kSp8))
+                    : (w0 << ((8u - static_cast<unsigned>(n)) << 3));
+                if (HYPERJSON_LIKELY(x == 0 && cur[n] == '"')) {
+                    cur += n;
+                    goto obj_key_quote;
+                }
+            }
+        }
+    }
+    skip_ws(depth());
 obj_key_no_ws:
     if (HYPERJSON_UNLIKELY(*cur != '"')) return false;
-    k = scan_str(cur + 1, long_key);
-    if (HYPERJSON_UNLIKELY(!k)) return false;
-    if (HYPERJSON_LIKELY(!esc)) put_plain(cur + 1, static_cast<size_t>(k - (cur + 1)));
-    else if (!put_escaped(cur + 1, static_cast<size_t>(k - (cur + 1)), true)) return false;
-    cur = k + 1;
+obj_key_quote:
+    if (HYPERJSON_UNLIKELY(!read_str(cur + 1, true))) return false;
     if (HYPERJSON_UNLIKELY(*cur != ':')) {
-        cur = sp::skip_ws_slow(cur, end);
-        if (cur >= end || *cur != ':') return false;
+        cur = sp::skip_ws_slow(cur, ctx.end);
+        if (cur >= ctx.end || *cur != ':') return false;
     }
     ++cur;
-    if (HYPERJSON_UNLIKELY(!skip_ws(depth()))) return false;
+    if (*cur == ' ') ++cur;
+    if (HYPERJSON_UNLIKELY(*cur <= ' ')) skip_ws_body(depth());
     goto value;
 
 after_value:
-    if (sp == st) goto done;
-    if (HYPERJSON_UNLIKELY(!skip_ws(depth() - 1))) return false;
     c = *cur;
     if (c == ',') {
         ++cur;
-        if (in_obj) goto obj_key;
-        if (HYPERJSON_UNLIKELY(!skip_ws(depth()))) return false;
+        if (in_obj) {
+            if (HYPERJSON_LIKELY(*cur == '"')) goto obj_key_quote;
+            goto obj_key;
+        }
+        if (*cur == ' ') ++cur;
+        if (*cur == '{') { ++cur; goto open_obj; }
+        if (HYPERJSON_UNLIKELY(*cur <= ' ')) skip_ws_body(depth());
         goto value;
     }
     if (c == (in_obj ? '}' : ']')) {
@@ -1237,15 +1522,22 @@ after_value:
         *w++ = detail::make_tag(in_obj ? detail::T_OBJ_END : detail::T_ARR_END, in_obj ? cnt >> 1 : cnt);
         cnt = f.ck >> 1;
         in_obj = (f.ck & 1) != 0;
+        if (HYPERJSON_UNLIKELY(sp == st)) goto done;
+        goto after_value;
+    }
+    if (HYPERJSON_LIKELY(c <= ' ' && kWsTab.v[c])) {
+        if (HYPERJSON_UNLIKELY(cur >= ctx.end)) return false;
+        skip_ws_body(depth() - 1);
+        if (HYPERJSON_UNLIKELY(cur >= ctx.end)) return false;
         goto after_value;
     }
     return false;
 
 done:
-    cur = sp::skip_ws_slow(cur, end);
-    if (cur != end) return false;
-    b.w = w;
-    b.hi = reinterpret_cast<TapeBuilder<false>::Frame*>(hi);
+    cur = sp::skip_ws_slow(cur, ctx.end);
+    if (cur != ctx.end) return false;
+    ctx.b.w = w;
+    ctx.b.hi = reinterpret_cast<TapeBuilder<false>::Frame*>(ctx.hi);
     return true;
 }
 
@@ -1662,6 +1954,7 @@ inline bool write_compact(const Document& d, size_t root, const WriteOptions& op
     uint64_t w = ld(root);
     size_t j = root + 1, end = static_cast<size_t>(w & kPayloadMask);
     bool obj = tag_of(w) == T_OBJ;
+    uint32_t fp_miss = 0;
     // The parents of the open container, as end << 1 | object; past 64 levels they go on the heap.
     size_t frames[64];
     size_t nframes = 0;
@@ -1674,109 +1967,122 @@ inline bool write_compact(const Document& d, size_t root, const WriteOptions& op
     };
 
     *p++ = obj ? '{' : '[';
-    if (j >= end) goto close;
-    if (!obj) goto element;
-
-member: {   // j is at a key
-    const uint64_t kw = ld(j);
-    const char* const kp = base + (kw & kOffMask);
-    const size_t kn = static_cast<size_t>((kw >> 36) & 0xFFFFF);
-    if (HYPERJSON_LIKELY(tag_of(kw) == T_STR)) {
-        if (HYPERJSON_LIKELY(kn <= 13 && kp[kn + 1] == ':')) {   // compact input: the key, both quotes and the colon in one copy
-            p = copy_bytes(p, kp - 1, kn + 3);
-        } else {
-            *p++ = '"';
-            p = copy_bytes(p, kp, kn);
-            *p++ = '"';
-            *p++ = ':';
-        }
-        ++j;
-    } else {
-        j = put_decoded(j, tag_of(kw));
-        *p++ = ':';
+    if (HYPERJSON_UNLIKELY(j >= end)) {
+        *p++ = obj ? '}' : ']';
+        out.n = static_cast<size_t>(p - out.p);
+        return true;
     }
-}
-element:   // j is at a value
-    w = ld(j);
-    switch (tag_of(w)) {
-        case T_STR:
-            *p++ = '"';
-            p = copy_bytes(p, base + (w & kOffMask), static_cast<size_t>((w >> 36) & 0xFFFFF));
-            *p++ = '"';
-            ++j;
-            break;
-        case T_INT:
-            p = write_i64(static_cast<int64_t>(w << 8) >> 8, p);
-            ++j;
-            break;
-        case T_NULL: case T_FALSE: case T_TRUE: {   // one case for the three: which of them it is selects data, not a branch
-            static constexpr char kLit[3][8] = {{'n', 'u', 'l', 'l'}, {'f', 'a', 'l', 's', 'e'}, {'t', 'r', 'u', 'e'}};
-            static constexpr uint8_t kLen[3] = {4, 5, 4};
-            std::memcpy(p, kLit[tag_of(w)], 8);
-            p += kLen[tag_of(w)];
-            ++j;
-            break;
+
+    for (;;) {
+        if (obj) {   // j is at a key
+            const uint64_t kw = ld(j);
+            if (HYPERJSON_LIKELY(tag_of(kw) == T_STR)) {
+                const char* const kp = base + (kw & kOffMask);
+                const size_t kn = static_cast<size_t>((kw >> 36) & 0xFFFFF);
+                if (HYPERJSON_LIKELY(kn <= 13 && kp[kn + 1] == ':')) {   // compact input: key, both quotes and colon in one copy
+                    p = copy_bytes(p, kp - 1, kn + 3);
+                } else {
+                    p = copy_bytes(p, kp - 1, kn + 2);
+                    *p++ = ':';
+                }
+                ++j;
+            } else {
+                j = put_decoded(j, tag_of(kw));
+                *p++ = ':';
+            }
         }
-        case T_DOUBLE: {
-            double v;
-            std::memcpy(&v, &t[j + 1], 8);
-            if (HYPERJSON_UNLIKELY(!std::isfinite(v))) return false;
-            p = write_double(v, p);
-            j += 2;
-            break;
-        }
-        case T_INT64:
-            p = write_i64(static_cast<int64_t>(t[j + 1]), p);
-            j += 2;
-            break;
-        case T_UINT64:
-            p = write_u64(t[j + 1], p);
-            j += 2;
-            break;
-        case T_OBJ: case T_ARR: {
-            const size_t cend = static_cast<size_t>(w & kPayloadMask);
-            if (cend == j + 1) {   // empty: no frame
-                p[0] = tag_of(w) == T_OBJ ? '{' : '[';
-                p[1] = tag_of(w) == T_OBJ ? '}' : ']';
-                p += 2;
-                j = cend + 1;
+        w = ld(j);
+        switch (tag_of(w)) {
+            case T_STR: {
+                const char* const sp = base + (w & kOffMask);
+                const size_t sn = static_cast<size_t>((w >> 36) & 0xFFFFF);
+                p = copy_bytes(p, sp - 1, sn + 2);   // T_STR is surrounded by '"' in the padded input
+                ++j;
                 break;
             }
-            const size_t f = end << 1 | static_cast<size_t>(obj);
-            if (HYPERJSON_LIKELY(nframes < 64)) frames[nframes] = f; else deep.push_back(f);
-            ++nframes;
-            end = cend;
-            obj = tag_of(w) == T_OBJ;
-            *p++ = obj ? '{' : '[';
-            ++j;
-            if (obj) goto member;
-            goto element;
+            case T_INT:
+            case T_INT64:
+            case T_UINT64: {
+                uint64_t u;
+                if (HYPERJSON_LIKELY(tag_of(w) == T_INT)) {
+                    const int64_t v = static_cast<int64_t>(w << 8) >> 8;
+                    if (v < 0) { *p++ = '-'; u = static_cast<uint64_t>(-v); }
+                    else u = static_cast<uint64_t>(v);
+                    ++j;
+                } else if (tag_of(w) == T_INT64) {
+                    const int64_t v = static_cast<int64_t>(t[j + 1]);
+                    if (v < 0) { *p++ = '-'; u = 0ULL - static_cast<uint64_t>(v); }
+                    else u = static_cast<uint64_t>(v);
+                    j += 2;
+                } else {
+                    u = t[j + 1];
+                    j += 2;
+                }
+                p = write_u64(u, p);
+                break;
+            }
+            case T_NULL: case T_FALSE: case T_TRUE: {   // one case for the three: which of them it is selects data, not a branch
+                static constexpr char kLit[3][8] = {{'n', 'u', 'l', 'l'}, {'f', 'a', 'l', 's', 'e'}, {'t', 'r', 'u', 'e'}};
+                static constexpr uint8_t kLen[3] = {4, 5, 4};
+                std::memcpy(p, kLit[tag_of(w)], 8);
+                p += kLen[tag_of(w)];
+                ++j;
+                break;
+            }
+            case T_DOUBLE: {
+                double v;
+                std::memcpy(&v, &t[j + 1], 8);
+                if (HYPERJSON_UNLIKELY(!std::isfinite(v))) return false;
+                const DoubleRes dr = write_double_adaptive(v, p, fp_miss);
+                p = dr.end;
+                fp_miss = dr.fp_miss;
+                j += 2;
+                break;
+            }
+            case T_OBJ: case T_ARR: {
+                const size_t cend = static_cast<size_t>(w & kPayloadMask);
+                if (cend == j + 1) {   // empty: no frame
+                    p[0] = tag_of(w) == T_OBJ ? '{' : '[';
+                    p[1] = tag_of(w) == T_OBJ ? '}' : ']';
+                    p += 2;
+                    j = cend + 1;
+                    break;
+                }
+                const size_t f = end << 1 | static_cast<size_t>(obj);
+                if (HYPERJSON_LIKELY(nframes < 64)) frames[nframes] = f; else deep.push_back(f);
+                ++nframes;
+                end = cend;
+                obj = tag_of(w) == T_OBJ;
+                *p++ = obj ? '{' : '[';
+                ++j;
+                continue;
+            }
+            default:
+                j = put_decoded(j, tag_of(w));
+                break;
         }
-        default:
-            j = put_decoded(j, tag_of(w));
-            break;
+        if (HYPERJSON_LIKELY(j < end)) {
+            *p++ = ',';
+            continue;
+        }
+        for (;;) {
+            *p++ = obj ? '}' : ']';
+            if (nframes == 0) {
+                out.n = static_cast<size_t>(p - out.p);
+                return true;
+            }
+            j = end + 1;
+            --nframes;
+            size_t f;
+            if (HYPERJSON_LIKELY(nframes < 64)) f = frames[nframes]; else { f = deep.back(); deep.pop_back(); }
+            end = f >> 1;
+            obj = (f & 1) != 0;
+            if (j < end) {
+                *p++ = ',';
+                break;
+            }
+        }
     }
-    if (j < end) {
-        *p++ = ',';
-        if (obj) goto member;
-        goto element;
-    }
-close:   // j == end: the container's end word
-    *p++ = obj ? '}' : ']';
-    if (nframes != 0) {
-        j = end + 1;
-        --nframes;
-        size_t f;
-        if (HYPERJSON_LIKELY(nframes < 64)) f = frames[nframes]; else { f = deep.back(); deep.pop_back(); }
-        end = f >> 1;
-        obj = (f & 1) != 0;
-        if (j >= end) goto close;
-        *p++ = ',';
-        if (obj) goto member;
-        goto element;
-    }
-    out.n = static_cast<size_t>(p - out.p);
-    return true;
 }
 
 // Walks the tape once. The write cursor and the cursor of the container being written live
