@@ -159,3 +159,5 @@ footer{border-top:1px solid var(--line);padding:26px 0;color:var(--dim);font-siz
 footer .wrap{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
 footer a:hover{color:var(--ink)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+.chart{margin:28px 0 8px}.chart img{display:block;width:100%;max-width:880px;height:auto;margin:0 auto;border-radius:10px}

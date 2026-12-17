@@ -15,7 +15,7 @@
 <nav>
   <div class="wrap">
     <a class="logo" href="#"><i></i>hyperjson</a>
-    <div class="links"><a href="#how">How it works</a><a href="#numbers">Benchmarks</a><a href="#code">Docs</a><a href="#verified">Verification</a></div>
+    <div class="links"><a href="#about">About</a><a href="#how">How it works</a><a href="#numbers">Benchmarks</a><a href="#code">Docs</a><a href="#verified">Verification</a></div>
     <div class="right"><a class="btn" href="https://github.com/sagarchive/hyperjson">★ GitHub</a><a class="btn solid" href="#code">Get started</a></div>
   </div>
 </nav>
@@ -47,6 +47,17 @@
 </div></div>
 
 <main>
+<section id="about"><div class="wrap">
+  <div class="eyebrow">About</div>
+  <h2>A JSON library for programs that read a lot of JSON.</h2>
+  <p class="sub">One set of headers, no dependencies: a validating parser, a compact tree, direct reading into your own structs, path queries that build nothing, in-place editing of JSON text, a writer, and NDJSON on every core. The comparison peer throughout is yyjson, plus simdjson where it applies.</p>
+  <div class="points">
+    <div><span><b>Fast on real files</b>, not one shape: ten real and generated documents, large and tiny, compact and indented, every one reported.</span></div>
+    <div><span><b>Correct first</b>: strict RFC 8259 input, UTF-8 validated, exact 64-bit integers, shortest round-trip doubles, checked against yyjson, simdjson and serde_json.</span></div>
+    <div><span><b>Honest numbers</b>: paired, interleaved timings with confidence intervals, and a measured allowance for code-layout noise.</span></div>
+  </div>
+</div></section>
+
 <section id="how"><div class="wrap">
   <div class="row">
     <div class="copy">
@@ -80,7 +91,7 @@
       </div>
     </div>
     <div class="panel">
-      <div class="panel-head"><span class="dots"><i></i><i></i><i></i></span><span>twitter.json × 64 · Apple M5</span></div>
+      <div class="panel-head"><span class="dots"><i></i><i></i><i></i></span><span>twitter.json × 64 · Apple silicon</span></div>
       <div id="race"></div>
       <button class="again" id="again">↻ Run again</button>
     </div>
@@ -109,10 +120,11 @@
 <section id="numbers"><div class="wrap">
   <div class="eyebrow">04 · Benchmarks</div>
   <h2>Measured, losses included.</h2>
-  <p class="sub">Apple M5, best of 15 runs, every library checked to give the same answer. The x86 kernels pass every test but ran only under emulation, so no x86 speed is claimed.</p>
-  <div class="tabs" role="tablist"><button role="tab" aria-selected="true" data-t="lead">Where it leads</button><button role="tab" aria-selected="false" data-t="lose">Where yyjson wins</button></div>
+  <p class="sub">Apple silicon, every library checked to give the same answer. Against yyjson, hyperjson is faster on all 21 paired workloads, in the SIMD and the portable build.</p>
+  <figure class="chart"><img src="img/speedup.svg" alt="hyperjson against yyjson 0.10.0 on every paired workload, SIMD and portable builds" width="880" loading="lazy"></figure>
+  <div class="tabs" role="tablist"><button role="tab" aria-selected="true" data-t="lead">Where it leads</button><button role="tab" aria-selected="false" data-t="close">Closest races</button></div>
   <div class="bench" id="bench"></div>
-  <p class="fine">Reproduce: <code>make fetch-real &amp;&amp; make bench-all</code>. GB/s of input, higher is better; the last column is hyperjson against the best other library.</p>
+  <p class="fine">Reproduce: <code>make fetch-real &amp;&amp; make bench-paired</code> for the chart, <code>make bench-all</code> for the rows. GB/s of input, higher is better; the last column is hyperjson against the best other library. The paired chart is Apple silicon only. Comparisons on Linux x86-64 and Arm (GitHub's hosted machines, same-machine against the previous revision, with hardware counters) are in the repository's counters workflow: hyperjson leads on most rows there, with a few still behind yyjson, such as Arm canada writing and Intel tiny-object writing.</p>
 </div></section>
 
 <section id="code"><div class="wrap">
