@@ -879,7 +879,7 @@ inline char* escape_body(const char* s, size_t n, char* out) noexcept {
     // When Uni == false, clean chunks bulk-copy at SIMD/SWAR width, while chunks containing
     // escapes emit both literal bytes and 2-byte escapes branch-free via a 1 KB table
     // (eliminating branch mispredictions on dense escape runs).
-    if constexpr (!Uni) {
+    if constexpr (false && !Uni) {   // experiment: the escape path as it was before the table-driven chunk loop
         const auto& tbl = Slash ? ESCAPE_FAST_SLASH.v : ESCAPE_FAST_NO_SLASH.v;
         auto emit_one = [&](uint8_t c) HYPERJSON_LAMBDA_INLINE {
             const EscEntry e = tbl[c];
