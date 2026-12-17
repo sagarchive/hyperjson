@@ -1,5 +1,6 @@
 # hyperjson
 
+[![ci](https://github.com/sagarchive/hyperjson/actions/workflows/ci.yml/badge.svg)](https://github.com/sagarchive/hyperjson/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-informational.svg)](#requirements)
 [![Header-only](https://img.shields.io/badge/header--only-yes-informational.svg)](#installation)
@@ -10,10 +11,18 @@ and reads NDJSON on all cores. Kernels for ARM64 NEON, x86-64 AVX-512, AVX2 and 
 portable fallback.
 
 [Documentation site](https://sagarchive.github.io/hyperjson/) ·
-[Benchmarks](docs/benchmarks.md)
+[Benchmarks](docs/benchmarks.md) · [About](#about) · [Contributing](#contributing)
+
+<p align="center">
+  <img src="docs/img/speedup.svg" alt="hyperjson against yyjson 0.10.0 on every paired workload: faster on all 21, in the SIMD and the portable build" width="880">
+</p>
+
+<p align="center"><sub>Paired, interleaved timings on Apple silicon. Every bar is a measured median; the method, the raw ratios and the
+limits are in <a href="docs/benchmarks.md">docs/benchmarks.md</a>.</sub></p>
 
 ## Contents
 
+- [About](#about)
 - [Features](#features)
 - [Requirements](#requirements)
 - [Installation](#installation)
@@ -26,7 +35,33 @@ portable fallback.
 - [How it works](#how-it-works)
 - [Building and testing](#building-and-testing)
 - [Repository layout](#repository-layout)
+- [Contributing](#contributing)
 - [License](#license)
+
+## About
+
+hyperjson is a JSON library for C++20 programs that read a lot of JSON and care how long that takes. It is one set of
+headers with no dependencies, and it covers what such programs usually need in one place: a validating parser, a compact
+tree, direct reading into your own structs, path queries that build nothing, in-place editing of JSON text, a writer, and NDJSON
+on all cores.
+
+**What it is for.** Services and tools that parse API payloads, logs, configuration or datasets, where parsing and
+serializing sit on the hot path. The comparison peer throughout is [yyjson](https://github.com/ibireme/yyjson), a fast and
+widely used C library for the same job, and simdjson for the workloads it supports.
+
+**What it aims at.**
+
+- **Speed on real files, not only on one shape.** Large documents and tiny ones, text-heavy and number-heavy, compact and
+  indented. The benchmark suite has ten real and generated files, and every one is reported, including the ones where we are close.
+- **Correctness first.** Strict RFC 8259 input, UTF-8 validated, exact 64-bit integers, shortest round-trip doubles. The parser is
+  checked against yyjson, simdjson and serde_json by differential fuzzing, and the SIMD kernels carry z3 proofs.
+- **Honest numbers.** Timings are paired and interleaved with yyjson, with confidence intervals and a measured allowance for
+  code-layout noise. Wins, ties and losses are all listed.
+- **Portable.** NEON, AVX-512, AVX2 and SSE4.2 kernels, plus a portable build with no intrinsics that is faster than yyjson on every paired workload too.
+
+**Where it stands.** The charts below are from Apple silicon, the machine all development and paired benchmarks run on.
+Measurements on Linux x86-64 and arm64 with hardware counters are in progress (`.github/workflows/counters.yml`); earlier
+runs there showed a narrower lead and a few workloads behind yyjson, so do not read the charts as a claim about every CPU.
 
 ## Features
 
@@ -148,6 +183,11 @@ Python interfaces are documented in `include/hyperjson/hyperjson_c.h` and
 
 ## Performance
 
+<p align="center"><img src="docs/img/parse.svg" alt="Throughput of building a tree, hyperjson against yyjson, ten files" width="880"></p>
+<p align="center"><img src="docs/img/serialize.svg" alt="Throughput of serializing a tree, hyperjson against yyjson, ten files" width="880"></p>
+
+The charts and tables below come from one run of `make bench-paired` (20 launches of 31 pairs).
+
 Measured on Apple silicon (NEON) with Apple Clang, `-O3 -march=native`, against simdjson 3.10.1 and
 yyjson 0.10.0 built the same way. Throughput is GB/s of input; higher is better. The comparisons
 with yyjson for tree building, serialization and struct mapping come from paired, interleaved
@@ -167,36 +207,34 @@ its ratio, and the limits of the comparison are in [docs/benchmarks.md](docs/ben
 | NDJSON, 1.2M documents, 10 cores | 4.86 | 2.35 | **23.09** | 4.7× |
 | Read, 4 pointer edits, write, twitter.json (trusted input) | n/a | 2.22 | **5.29** | 2.38× |
 | Read, 4 pointer edits, write, twitter.json (validating `Editor` / `MutDoc + JSON Patch`) | n/a | 2.22 | **2.59 / 2.54** | 1.17× / 1.14× |
-| Build a tree, strings_escape_heavy.json | 0.59 | 0.31 | **1.13** | 1.92× |
-| Build a tree, gsoc-2018.json | 5.69 | 5.38 | **10.02** | 1.76× |
-| Build a tree, citm_catalog.json | 5.44 | 5.49 | **7.61** | 1.39× |
-| Build a tree, github_events.json | 5.01 | 5.29 | **7.05** | 1.33× |
-| Build a tree, update-center.json | 4.14 | 4.41 | **5.97** | 1.35× |
-| Build a tree, canada.json | 1.78 | 2.23 | **2.74** | 1.23× |
-| Build a tree, twitter.json | 4.67 | 5.15 | **6.09** | 1.18× |
-| Build a tree, records.json | 2.18 | 2.99 | **3.49** | 1.17× |
-| Build a tree, tiny_objects.json (`{"a":0}` repeated) | 1.37 | 2.26 | **2.66** | 1.18× |
-| Build a tree, mesh.json | 1.75 | 1.94 | **2.14** | 1.10× |
-| Serialize a tree, strings_escape_heavy.json | 0.46 | 0.37 | **2.67** | 5.80× |
-| Serialize a tree, gsoc-2018.json | 1.06 | 6.93 | **19.46** | 2.81× |
-| Serialize a tree, update-center.json | 1.66 | 7.62 | **14.92** | 1.96× |
-| Serialize a tree, twitter.json | 2.12 | 9.05 | **16.57** | 1.83× |
-| Serialize a tree, mesh.json | 0.51 | 2.24 | **3.48** | 1.55× |
-| Serialize a tree, github_events.json | 1.93 | 10.32 | **15.35** | 1.49× |
-| Serialize a tree, records.json | 0.95 | 4.28 | **5.82** | 1.36× |
-| Serialize a tree, canada.json | 0.53 | 1.67 | **2.17** | 1.30× |
-| Serialize a tree, tiny_objects.json (`{"a":0}` repeated) | 0.88 | 2.87 | **3.57** | 1.24× |
-| Serialize a tree, citm_catalog.json | 4.63 | 18.43 | **21.80** | 1.18× |
-| Struct mapping, 10 MB of records (`from_json` against a yyjson read plus a hand-written copy; 1.61× in the portable build) | n/a | 2.02 | **3.10** | 1.55× |
+| Build a tree, strings_escape_heavy.json | 0.53 | 0.23 | **0.83** | 1.56× |
+| Build a tree, gsoc-2018.json | 5.08 | 3.75 | **6.88** | 1.35× |
+| Build a tree, canada.json | 1.41 | 1.58 | **2.12** | 1.34× |
+| Build a tree, update-center.json | 3.37 | 3.16 | **4.10** | 1.22× |
+| Build a tree, records.json | 1.79 | 2.02 | **2.41** | 1.19× |
+| Build a tree, github_events.json | 4.30 | 3.72 | **4.81** | 1.12× |
+| Build a tree, tiny_objects.json (`{"a":0}` repeated) | 0.89 | 1.60 | **1.70** | 1.06× |
+| Build a tree, twitter.json | 3.79 | 3.40 | **3.88** | 1.02× |
+| Build a tree, mesh.json | 1.58 | 1.37 | **1.62** | 1.02× |
+| Build a tree, citm_catalog.json | 4.81 | 3.74 | **4.87** | 1.01× |
+| Serialize a tree, strings_escape_heavy.json | 0.34 | 0.28 | **1.98** | 5.82× |
+| Serialize a tree, gsoc-2018.json | 0.95 | 4.76 | **10.55** | 2.22× |
+| Serialize a tree, update-center.json | 1.47 | 5.26 | **10.61** | 2.02× |
+| Serialize a tree, twitter.json | 1.51 | 6.32 | **10.75** | 1.70× |
+| Serialize a tree, mesh.json | 0.36 | 1.46 | **2.27** | 1.56× |
+| Serialize a tree, github_events.json | 1.43 | 7.21 | **10.34** | 1.43× |
+| Serialize a tree, records.json | 0.69 | 2.91 | **3.92** | 1.35× |
+| Serialize a tree, canada.json | 0.47 | 1.17 | **1.54** | 1.31× |
+| Serialize a tree, tiny_objects.json (`{"a":0}` repeated) | 0.63 | 1.89 | **2.32** | 1.22× |
+| Serialize a tree, citm_catalog.json | 3.34 | 12.34 | **14.34** | 1.16× |
+| Struct mapping, 10 MB of records (`from_json` against a yyjson read plus a hand-written copy; 1.56× in the portable build) | n/a | 1.83 | **2.70** | 1.49× |
 
-All 21 paired workloads clear 1.08× against yyjson in both the SIMD build (1.10× to 7.25×,
-geomean 1.58×) and the portable `-DHYPERJSON_FORCE_SCALAR` build (1.09× to 8.10×, geomean
-1.48×), and stay at or above 1.07× across all eight code-layout builds of `make bench-layout`.
+All 21 paired workloads clear 1.05× against yyjson in both the SIMD build (1.07× to 7.19×,
+geomean 1.58×) and the portable `-DHYPERJSON_FORCE_SCALAR` build (1.09× to 6.52×, geomean
+1.46×).
 
-Pretty-printing (4-space indent, against yyjson's pretty writer in `bench_dom`, not paired)
-is ahead on every fixture: strings_escape_heavy.json (7.1×), gsoc-2018.json (3.0×),
-update-center.json (2.58×), twitter.json (2.29×), github_events.json (1.80×), citm_catalog.json (1.73×),
-canada.json (1.71×), mesh.json (1.62×), records.json (1.58×), and tiny_objects.json (1.42×).
+Pretty-printing (4-space indent, against yyjson's pretty writer; median of three runs of `bench_dom`, not paired)
+is ahead on strings_escape_heavy.json (6.89×), update-center.json (3.01×), gsoc-2018.json (2.57×), twitter.json (2.25×), github_events.json (1.80×), canada.json (1.74×), citm_catalog.json (1.69×), records.json (1.58×), tiny_objects.json (1.52×) and mesh.json (1.51×).
 
 For tree building, hyperjson starts in a single-pass parser that scans strings in 8-byte SWAR words
 with predicted bit-test exits, skips indentation via overlapping 8-byte checks from nesting depth,
@@ -304,6 +342,18 @@ Build outputs go to `build/`. With CMake, `-DHYPERJSON_BUILD_TESTS=ON
 | `docs/` | Documentation site and benchmark method and results |
 | `tools/` | Benchmark statistics and table generators |
 | `cmake/`, `packaging/` | CMake package files, vcpkg and Conan skeletons |
+
+## Contributing
+
+Bug reports and pull requests are welcome.
+
+- **Report a bug** with the smallest JSON that shows it, the compiler and platform, and whether the portable build
+  (`-DHYPERJSON_FORCE_SCALAR`) behaves the same. A wrong result on any input is the most useful report.
+- **Before a pull request**, run `make test test-portable test-asan` (and `make test-sse` on a Mac or an x86-64 machine); add a test
+  for what you changed; keep the change to one subject.
+- **For a performance change**, include the paired result: `make bench-paired` before and after, on the same machine, and say
+  which workloads moved. A gain smaller than the layout allowance in [docs/benchmarks.md](docs/benchmarks.md) needs a counter or a profile to back it up.
+- **Security issues**: do not post exploit details in a public issue; open one asking for a private way to report it.
 
 ## License
 

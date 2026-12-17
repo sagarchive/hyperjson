@@ -36,27 +36,27 @@ Apple silicon, Apple Clang, SIMD build unless stated. Above 1.0 hyperjson is fas
 
 | Workload | hyperjson / yyjson | No-SIMD build |
 | --- | ---: | ---: |
-| Build a tree, canada | 1.20× | 1.21× |
-| Build a tree, citm_catalog | 1.31× | 1.31× |
-| Build a tree, github_events | 1.29× | 1.29× |
-| Build a tree, gsoc-2018 | 1.81× | 1.67× |
-| Build a tree, mesh | 1.11× | 1.09× |
-| Build a tree, records | 1.15× | 1.20× |
-| Build a tree, strings_escape_heavy | 3.64× | 1.40× |
-| Build a tree, tiny_objects | 1.10× | 1.09× |
+| Build a tree, canada | 1.34× | 1.30× |
+| Build a tree, citm_catalog | 1.31× | 1.29× |
+| Build a tree, github_events | 1.29× | 1.27× |
+| Build a tree, gsoc-2018 | 1.83× | 1.71× |
+| Build a tree, mesh | 1.18× | 1.14× |
+| Build a tree, records | 1.18× | 1.16× |
+| Build a tree, strings_escape_heavy | 3.56× | 1.38× |
+| Build a tree, tiny_objects | 1.07× | 1.09× |
 | Build a tree, twitter | 1.14× | 1.13× |
-| Build a tree, update-center | 1.27× | 1.30× |
-| Serialize a tree, canada | 1.31× | 1.15× |
-| Serialize a tree, citm_catalog | 1.19× | 1.20× |
-| Serialize a tree, github_events | 1.46× | 1.47× |
-| Serialize a tree, gsoc-2018 | 2.71× | 1.90× |
-| Serialize a tree, mesh | 1.49× | 1.36× |
-| Serialize a tree, records | 1.34× | 1.33× |
-| Serialize a tree, strings_escape_heavy | 7.25× | 8.10× |
-| Serialize a tree, tiny_objects | 1.15× | 1.19× |
-| Serialize a tree, twitter | 1.70× | 1.78× |
-| Serialize a tree, update-center | 2.02× | 1.94× |
-| Struct mapping, user_records | 1.55× | 1.61× |
+| Build a tree, update-center | 1.30× | 1.29× |
+| Serialize a tree, canada | 1.32× | 1.16× |
+| Serialize a tree, citm_catalog | 1.18× | 1.18× |
+| Serialize a tree, github_events | 1.43× | 1.45× |
+| Serialize a tree, gsoc-2018 | 2.22× | 1.82× |
+| Serialize a tree, mesh | 1.53× | 1.35× |
+| Serialize a tree, records | 1.34× | 1.34× |
+| Serialize a tree, strings_escape_heavy | 7.19× | 6.52× |
+| Serialize a tree, tiny_objects | 1.21× | 1.18× |
+| Serialize a tree, twitter | 1.70× | 1.72× |
+| Serialize a tree, update-center | 2.03× | 1.92× |
+| Struct mapping, user_records | 1.49× | 1.56× |
 
 Files are described in `bench/gen_corpora.py` (generated) and `make fetch-real` (real-world).
 
@@ -65,9 +65,7 @@ Files are described in `bench/gen_corpora.py` (generated) and `make fetch-real` 
 The confidence interval covers sampling noise, not code placement: changing unrelated code moves
 hot loops relative to cache lines and shifts a workload's ratio by up to 6.7% between builds
 (`citm_catalog` writing; most workloads vary by 1% to 5%). `make bench-layout` measures this across
-eight builds with different code offsets and link orders. Every workload stays at or above 1.07×
-of yyjson in the worst of the eight builds (`parse:mesh` 1.07×, `parse:tiny_objects` 1.07×,
-`parse:twitter` 1.12×, `write:tiny_objects` 1.13×, `serde:user_records_10MB` 1.49×).
+eight builds with different code offsets and link orders. Check the spread before trusting a difference smaller than it.
 
 ## Hardware counters
 

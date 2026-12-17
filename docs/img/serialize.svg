@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 536" width="880" height="536" role="img" aria-labelledby="t d">
+<title id="t">Serializing a tree</title><desc id="d">Throughput, SIMD build, Apple silicon. Median of 620 interleaved pairs per file; the grey figure under a name is hyperjson / yyjson.</desc>
+<rect width="880" height="536" rx="10" fill="#ffffff" stroke="#e6e6e6"/>
+<text x="24.0" y="34.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" fill="#191919" text-anchor="start" font-weight="600">Serializing a tree</text>
+<text x="24.0" y="54.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#666666" text-anchor="start" font-weight="400">Throughput, SIMD build, Apple silicon. Median of 620 interleaved pairs per file; the grey figure under a name is hyperjson / yyjson.</text>
+<rect x="24" y="66" width="10" height="10" rx="2" fill="#257de0"/>
+<text x="40.0" y="76.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="start" font-weight="400">hyperjson</text>
+<rect x="127" y="66" width="10" height="10" rx="2" fill="#f47230"/>
+<text x="143.0" y="76.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="start" font-weight="400">yyjson 0.10.0</text>
+<line x1="190.0" y1="88" x2="190.0" y2="490" stroke="#e6e6e6"/>
+<text x="190.0" y="508.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="middle" font-weight="400">0</text>
+<line x1="396.7" y1="88" x2="396.7" y2="490" stroke="#e6e6e6"/>
+<text x="396.7" y="508.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="middle" font-weight="400">5</text>
+<line x1="603.3" y1="88" x2="603.3" y2="490" stroke="#e6e6e6"/>
+<text x="603.3" y="508.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="middle" font-weight="400">10</text>
+<line x1="810.0" y1="88" x2="810.0" y2="490" stroke="#e6e6e6"/>
+<text x="810.0" y="508.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="middle" font-weight="400">15</text>
+<text x="500.0" y="526.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="middle" font-weight="400">GB/s of input, higher is better</text>
+<text x="178.0" y="109.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="400">strings_escape_heavy</text>
+<text x="178.0" y="123.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="end" font-weight="400">7.19×</text>
+<path d="M190.0 96.0h77.8a4.0 4.0 0 0 1 4.0 4.0v3.0a4.0 4.0 0 0 1 -4.0 4.0h-77.8z" fill="#257de0"/>
+<text x="277.8" y="106.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="400">1.98</text>
+<path d="M190.0 109.0h7.5a4.0 4.0 0 0 1 4.0 4.0v3.0a4.0 4.0 0 0 1 -4.0 4.0h-7.5z" fill="#f47230"/>
+<text x="207.5" y="119.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="400">0.28</text>
+<text x="178.0" y="149.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="400">gsoc-2018</text>
+<text x="178.0" y="163.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="end" font-weight="400">2.22×</text>
+<path d="M190.0 136.0h432.1a4.0 4.0 0 0 1 4.0 4.0v3.0a4.0 4.0 0 0 1 -4.0 4.0h-432.1z" fill="#257de0"/>
+<text x="632.1" y="146.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="400">10.55</text>
+<path d="M190.0 149.0h192.7a4.0 4.0 0 0 1 4.0 4.0v3.0a4.0 4.0 0 0 1 -4.0 4.0h-192.7z" fill="#f47230"/>
+<text x="392.7" y="159.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="400">4.76</text>
+<text x="178.0" y="189.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="400">update-center</text>
+<text x="178.0" y="203.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="end" font-weight="400">2.03×</text>
+<path d="M190.0 176.0h434.3a4.0 4.0 0 0 1 4.0 4.0v3.0a4.0 4.0 0 0 1 -4.0 4.0h-434.3z" fill="#257de0"/>
+<text x="634.3" y="186.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="400">10.61</text>
+<path d="M190.0 189.0h213.4a4.0 4.0 0 0 1 4.0 4.0v3.0a4.0 4.0 0 0 1 -4.0 4.0h-213.4z" fill="#f47230"/>
+<text x="413.4" y="199.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="400">5.26</text>
+<text x="178.0" y="229.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="400">twitter</text>
+<text x="178.0" y="243.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="end" font-weight="400">1.70×</text>
+<path d="M190.0 216.0h440.4a4.0 4.0 0 0 1 4.0 4.0v3.0a4.0 4.0 0 0 1 -4.0 4.0h-440.4z" fill="#257de0"/>
+<text x="640.4" y="226.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="400">10.75</text>
+<path d="M190.0 229.0h257.1a4.0 4.0 0 0 1 4.0 4.0v3.0a4.0 4.0 0 0 1 -4.0 4.0h-257.1z" fill="#f47230"/>
+<text x="457.1" y="239.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="400">6.32</text>
+<text x="178.0" y="269.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="400">mesh</text>
+<text x="178.0" y="283.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="end" font-weight="400">1.53×</text>
+<path d="M190.0 256.0h89.8a4.0 4.0 0 0 1 4.0 4.0v3.0a4.0 4.0 0 0 1 -4.0 4.0h-89.8z" fill="#257de0"/>
+<text x="289.8" y="266.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="400">2.27</text>
+<path d="M190.0 269.0h56.2a4.0 4.0 0 0 1 4.0 4.0v3.0a4.0 4.0 0 0 1 -4.0 4.0h-56.2z" fill="#f47230"/>
+<text x="256.2" y="279.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="400">1.46</text>
+<text x="178.0" y="309.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="400">github_events</text>
+<text x="178.0" y="323.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="end" font-weight="400">1.43×</text>
+<path d="M190.0 296.0h423.2a4.0 4.0 0 0 1 4.0 4.0v3.0a4.0 4.0 0 0 1 -4.0 4.0h-423.2z" fill="#257de0"/>
+<text x="623.2" y="306.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="400">10.34</text>
+<path d="M190.0 309.0h293.8a4.0 4.0 0 0 1 4.0 4.0v3.0a4.0 4.0 0 0 1 -4.0 4.0h-293.8z" fill="#f47230"/>
+<text x="493.8" y="319.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="400">7.21</text>
+<text x="178.0" y="349.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="400">records</text>
+<text x="178.0" y="363.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="end" font-weight="400">1.34×</text>
+<path d="M190.0 336.0h158.2a4.0 4.0 0 0 1 4.0 4.0v3.0a4.0 4.0 0 0 1 -4.0 4.0h-158.2z" fill="#257de0"/>
+<text x="358.2" y="346.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="400">3.92</text>
+<path d="M190.0 349.0h116.4a4.0 4.0 0 0 1 4.0 4.0v3.0a4.0 4.0 0 0 1 -4.0 4.0h-116.4z" fill="#f47230"/>
+<text x="316.4" y="359.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="400">2.91</text>
+<text x="178.0" y="389.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="400">canada</text>
+<text x="178.0" y="403.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="end" font-weight="400">1.32×</text>
+<path d="M190.0 376.0h59.6a4.0 4.0 0 0 1 4.0 4.0v3.0a4.0 4.0 0 0 1 -4.0 4.0h-59.6z" fill="#257de0"/>
+<text x="259.6" y="386.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="400">1.54</text>
+<path d="M190.0 389.0h44.4a4.0 4.0 0 0 1 4.0 4.0v3.0a4.0 4.0 0 0 1 -4.0 4.0h-44.4z" fill="#f47230"/>
+<text x="244.4" y="399.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="400">1.17</text>
+<text x="178.0" y="429.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="400">tiny_objects</text>
+<text x="178.0" y="443.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="end" font-weight="400">1.21×</text>
+<path d="M190.0 416.0h91.8a4.0 4.0 0 0 1 4.0 4.0v3.0a4.0 4.0 0 0 1 -4.0 4.0h-91.8z" fill="#257de0"/>
+<text x="291.8" y="426.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="400">2.32</text>
+<path d="M190.0 429.0h74.2a4.0 4.0 0 0 1 4.0 4.0v3.0a4.0 4.0 0 0 1 -4.0 4.0h-74.2z" fill="#f47230"/>
+<text x="274.2" y="439.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="400">1.89</text>
+<text x="178.0" y="469.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="400">citm_catalog</text>
+<text x="178.0" y="483.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="end" font-weight="400">1.18×</text>
+<path d="M190.0 456.0h588.9a4.0 4.0 0 0 1 4.0 4.0v3.0a4.0 4.0 0 0 1 -4.0 4.0h-588.9z" fill="#257de0"/>
+<text x="788.9" y="466.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="400">14.34</text>
+<path d="M190.0 469.0h506.0a4.0 4.0 0 0 1 4.0 4.0v3.0a4.0 4.0 0 0 1 -4.0 4.0h-506.0z" fill="#f47230"/>
+<text x="706.0" y="479.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="400">12.34</text>
+</svg>
