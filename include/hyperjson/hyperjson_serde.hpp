@@ -248,6 +248,435 @@ void write_value(Writer& w, const T& v) {
     }
 }
 
+// ---------------------------------------------------------------------------------------
+// Direct compact serializer for to_json (default WriteOptions): writes straight into a
+// growable buffer with compile-time pre-escaped field prefixes (`{"k":` / `,"k":`),
+// shared adaptive Dragonbox state, and register-held write cursor. Output is byte-for-byte
+// identical to Writer(opt); non-default options fall back to Writer.
+// ---------------------------------------------------------------------------------------
+struct SerdeOut {
+    char* base = nullptr;
+    char* p = nullptr;
+    char* cap_end = nullptr;   // base + cap - 64: always >= 64 bytes of slack past cap_end
+    size_t cap = 0;
+    uint32_t fp_miss = 0;
+    Error err = Error::Ok;
+
+    SerdeOut() = default;
+    ~SerdeOut() { std::free(base); }
+    SerdeOut(const SerdeOut&) = delete;
+    SerdeOut& operator=(const SerdeOut&) = delete;
+
+    HYPERJSON_NOINLINE bool grow(size_t need) noexcept {
+        const size_t used = static_cast<size_t>(p - base);
+        size_t ncap = cap ? cap * 2 : 512;
+        const size_t min_cap = used + need + 128;
+        if (ncap < min_cap) {
+            ncap = min_cap + (min_cap >> 2);
+            if (ncap < min_cap) ncap = min_cap;
+        }
+        char* nb = static_cast<char*>(std::realloc(base, ncap));
+        if (HYPERJSON_UNLIKELY(!nb)) { err = Error::OutOfMemory; return false; }
+        base = nb;
+        p = nb + used;
+        cap = ncap;
+        cap_end = nb + ncap - 64;
+        return true;
+    }
+
+    HYPERJSON_INLINE bool init(size_t est) noexcept {
+        const size_t ncap = est < 512 ? 512 : est;
+        char* nb = static_cast<char*>(std::malloc(ncap));
+        if (HYPERJSON_UNLIKELY(!nb)) { err = Error::OutOfMemory; return false; }
+        base = nb;
+        p = nb;
+        cap = ncap;
+        cap_end = nb + ncap - 64;
+        return true;
+    }
+
+    HYPERJSON_INLINE bool ensure(size_t need) noexcept {
+        if (HYPERJSON_LIKELY(static_cast<size_t>(cap_end - p) >= need)) return true;
+        return grow(need);
+    }
+};
+
+struct SerdeKeyPat {
+    char b[64] = {};
+    uint8_t n = 0;   // 0 means name needs runtime escaping or > 56 bytes
+};
+
+template <class M>
+constexpr size_t serde_member_static_max() noexcept {
+    if constexpr (std::is_same_v<M, bool>) return 8;
+    else if constexpr (std::is_integral_v<M>) return 28;
+    else if constexpr (std::is_floating_point_v<M>) return 64;
+    else if constexpr (IsOptional<M>::value) {
+        using V = typename M::value_type;
+        if constexpr (std::is_arithmetic_v<V>) return serde_member_static_max<V>();
+        else return 8;
+    } else return 8;
+}
+
+template <class M>
+constexpr size_t serde_est_bytes() noexcept {
+    if constexpr (std::is_same_v<M, bool>) return 6;
+    else if constexpr (std::is_integral_v<M>) return 12;
+    else if constexpr (std::is_floating_point_v<M>) return 20;
+    else if constexpr (std::is_same_v<M, std::string>) return 24;
+    else if constexpr (IsOptional<M>::value || IsUnique<M>::value) return 24;
+    else if constexpr (IsArray<M>::value) return std::tuple_size_v<M> * 16 + 4;
+    else if constexpr (IsVector<M>::value || IsMap<M>::value) return 64;
+    else if constexpr (Registered<M>) {
+        constexpr auto f = hyperjson_fields(static_cast<const M*>(nullptr));
+        constexpr size_t N = std::tuple_size_v<std::remove_cvref_t<decltype(f)>>;
+        return N * 26 + 4;
+    } else return 16;
+}
+
+template <class T>
+size_t estimate_json_size(const T& v) noexcept {
+    if constexpr (IsVector<T>::value) {
+        using E = typename T::value_type;
+        const size_t n = v.size();
+        const size_t per = serde_est_bytes<E>() + 2;
+        if (n > (size_t{1} << 29) / per) return size_t{1} << 29;
+        return n * per + 128;
+    } else if constexpr (std::is_same_v<T, std::string>) {
+        return v.size() + 128;
+    } else {
+        return serde_est_bytes<T>() + 128;
+    }
+}
+
+template <class S>
+struct SerdeWriteMeta {
+    static constexpr auto kFields = hyperjson_fields(static_cast<const S*>(nullptr));
+    static constexpr size_t N = std::tuple_size_v<std::remove_cvref_t<decltype(kFields)>>;
+
+    static constexpr std::array<SerdeKeyPat, N> kKeyPat = []<size_t... I>(std::index_sequence<I...>) {
+        std::array<SerdeKeyPat, N> r{};
+        auto one = [](SerdeKeyPat& kp, const char* name, bool first) {
+            size_t len = 0;
+            while (name[len]) {
+                const uint8_t c = static_cast<uint8_t>(name[len]);
+                if (c < 0x20 || c == '"' || c == '\\') return;
+                ++len;
+            }
+            if (len > 56) return;
+            kp.b[0] = first ? '{' : ',';
+            kp.b[1] = '"';
+            for (size_t k = 0; k < len; ++k) kp.b[2 + k] = name[k];
+            kp.b[2 + len] = '"';
+            kp.b[3 + len] = ':';
+            kp.n = static_cast<uint8_t>(len + 4);
+        };
+        (one(r[I], std::get<I>(kFields).name, I == 0), ...);
+        return r;
+    }(std::make_index_sequence<N>{});
+
+    static constexpr bool kAllCleanKeys = []<size_t... I>(std::index_sequence<I...>) {
+        return ((kKeyPat[I].n != 0) && ...);
+    }(std::make_index_sequence<N>{});
+
+    static constexpr bool kAllFixed = kAllCleanKeys && []<size_t... I>(std::index_sequence<I...>) {
+        return (std::is_arithmetic_v<std::remove_cvref_t<decltype(std::declval<const S&>().*(std::get<I>(kFields).ptr))>> && ...);
+    }(std::make_index_sequence<N>{});
+
+    static constexpr size_t kStaticBytes = 8 + []<size_t... I>(std::index_sequence<I...>) {
+        return ((static_cast<size_t>(kKeyPat[I].n ? kKeyPat[I].n : 8) +
+                 serde_member_static_max<std::remove_cvref_t<decltype(std::declval<const S&>().*(std::get<I>(kFields).ptr))>>()) + ... + 0);
+    }(std::make_index_sequence<N>{});
+};
+
+template <SerdeKeyPat KP>
+HYPERJSON_INLINE char* put_serde_key(char* p) noexcept {
+    if constexpr (KP.n <= 8) std::memcpy(p, KP.b, 8);
+    else if constexpr (KP.n <= 16) std::memcpy(p, KP.b, 16);
+    else if constexpr (KP.n <= 32) std::memcpy(p, KP.b, 32);
+    else std::memcpy(p, KP.b, KP.n);
+    return p + KP.n;
+}
+
+HYPERJSON_INLINE char* put_serde_bool(char* p, bool b) noexcept {
+    static constexpr char kLit[2][8] = {{'f', 'a', 'l', 's', 'e'}, {'t', 'r', 'u', 'e'}};
+    static constexpr uint8_t kLen[2] = {5, 4};
+    std::memcpy(p, kLit[b], 8);
+    return p + kLen[b];
+}
+
+template <class M>
+HYPERJSON_INLINE char* put_serde_arith(char* p, uint32_t& fp_miss, Error& err, M v) noexcept {
+    if constexpr (std::is_same_v<M, bool>) {
+        return put_serde_bool(p, v);
+    } else if constexpr (std::is_integral_v<M>) {
+        if constexpr (std::is_signed_v<M>) return write_i64(static_cast<int64_t>(v), p);
+        else return write_u64(static_cast<uint64_t>(v), p);
+    } else {
+        const double d = static_cast<double>(v);
+        if (HYPERJSON_UNLIKELY(!std::isfinite(d))) { err = Error::NumberOverflow; return p; }
+        const DoubleRes dr = write_double_adaptive(d, p, fp_miss);
+        fp_miss = dr.fp_miss;
+        return dr.end;
+    }
+}
+
+template <class S>
+HYPERJSON_INLINE char* write_fixed_struct_unchecked(char* p, uint32_t& fp_miss, Error& err, const S& v) noexcept {
+    using Meta = SerdeWriteMeta<S>;
+    if constexpr (Meta::N == 0) {
+        p[0] = '{'; p[1] = '}';
+        return p + 2;
+    } else {
+        [&]<size_t... I>(std::index_sequence<I...>) {
+            (([&] {
+                if (HYPERJSON_UNLIKELY(err != Error::Ok)) return;
+                p = put_serde_key<Meta::kKeyPat[I]>(p);
+                p = put_serde_arith(p, fp_miss, err, v.*(std::get<I>(Meta::kFields).ptr));
+            }()), ...);
+        }(std::make_index_sequence<Meta::N>{});
+        *p++ = '}';
+        return p;
+    }
+}
+
+template <class T> struct IsOptArith : std::false_type {};
+template <class T> struct IsOptArith<std::optional<T>> : std::bool_constant<std::is_arithmetic_v<T>> {};
+template <class T> struct IsOptString : std::false_type {};
+template <> struct IsOptString<std::optional<std::string>> : std::true_type {};
+template <class T> struct IsIntVector : std::false_type {};
+template <class T, class A> struct IsIntVector<std::vector<T, A>> : std::bool_constant<std::is_integral_v<T> && !std::is_same_v<T, bool>> {};
+template <class T> struct IsFixedRegStruct : std::false_type {};
+template <Registered T> struct IsFixedRegStruct<T> : std::bool_constant<SerdeWriteMeta<T>::kAllFixed> {};
+
+template <class T>
+void write_direct(SerdeOut& o, const T& v);
+
+template <class S>
+HYPERJSON_INLINE void write_direct_struct(SerdeOut& o, const S& v) {
+    using Meta = SerdeWriteMeta<S>;
+    if constexpr (Meta::N == 0) {
+        if (!o.ensure(2)) return;
+        o.p[0] = '{'; o.p[1] = '}'; o.p += 2;
+        return;
+    } else if constexpr (Meta::kAllFixed) {
+        if (!o.ensure(Meta::kStaticBytes)) return;
+        o.p = write_fixed_struct_unchecked(o.p, o.fp_miss, o.err, v);
+        return;
+    } else {
+        if (!o.ensure(Meta::kStaticBytes)) return;
+        char* p = o.p;
+        uint32_t fp_miss = o.fp_miss;
+        auto emit_str = [&](const std::string& s) HYPERJSON_LAMBDA_INLINE -> bool {
+            const size_t sn = s.size();
+            const size_t need = sn * 6 + Meta::kStaticBytes + 8;
+            if (HYPERJSON_UNLIKELY(static_cast<size_t>(o.cap_end - p) < need)) {
+                o.p = p;
+                if (!o.grow(need)) return false;
+                p = o.p;
+            }
+            *p++ = '"';
+            p = escape_body<false, false>(s.data(), sn, p);
+            *p++ = '"';
+            return true;
+        };
+        [&]<size_t... I>(std::index_sequence<I...>) {
+            (([&] {
+                if (HYPERJSON_UNLIKELY(o.err != Error::Ok)) return;
+                constexpr SerdeKeyPat kp = Meta::kKeyPat[I];
+                if constexpr (kp.n != 0) {
+                    p = put_serde_key<kp>(p);
+                } else {
+                    const char* nm = std::get<I>(Meta::kFields).name;
+                    const size_t kn = std::strlen(nm);
+                    const size_t need = kn * 6 + Meta::kStaticBytes + 8;
+                    if (HYPERJSON_UNLIKELY(static_cast<size_t>(o.cap_end - p) < need)) {
+                        o.p = p;
+                        if (!o.grow(need)) return;
+                        p = o.p;
+                    }
+                    *p++ = I == 0 ? '{' : ',';
+                    *p++ = '"';
+                    p = escape_body<false, false>(nm, kn, p);
+                    *p++ = '"';
+                    *p++ = ':';
+                }
+                const auto& m = v.*(std::get<I>(Meta::kFields).ptr);
+                using M = std::remove_cvref_t<decltype(m)>;
+                if constexpr (std::is_arithmetic_v<M>) {
+                    p = put_serde_arith(p, fp_miss, o.err, m);
+                } else if constexpr (std::is_same_v<M, std::string>) {
+                    (void)emit_str(m);
+                } else if constexpr (IsOptArith<M>::value) {
+                    if (!m) { std::memcpy(p, "null", 4); p += 4; }
+                    else p = put_serde_arith(p, fp_miss, o.err, *m);
+                } else if constexpr (IsOptString<M>::value) {
+                    if (!m) { std::memcpy(p, "null", 4); p += 4; }
+                    else (void)emit_str(*m);
+                } else if constexpr (IsFixedRegStruct<M>::value) {
+                    constexpr size_t need = SerdeWriteMeta<M>::kStaticBytes + Meta::kStaticBytes;
+                    if (HYPERJSON_UNLIKELY(static_cast<size_t>(o.cap_end - p) < need)) {
+                        o.p = p;
+                        if (!o.grow(need)) return;
+                        p = o.p;
+                    }
+                    p = write_fixed_struct_unchecked(p, fp_miss, o.err, m);
+                } else if constexpr (IsIntVector<M>::value) {
+                    const size_t vn = m.size();
+                    *p++ = '[';
+                    if (vn > 0) {
+                        size_t k = 0;
+                        while (k < vn) {
+                            const size_t chunk = (vn - k) < 64 ? (vn - k) : 64;
+                            const size_t need = chunk * 24 + Meta::kStaticBytes + 8;
+                            if (HYPERJSON_UNLIKELY(static_cast<size_t>(o.cap_end - p) < need)) {
+                                o.p = p;
+                                if (!o.grow(need)) return;
+                                p = o.p;
+                            }
+                            const size_t end_k = k + chunk;
+                            if (k == 0) {
+                                p = put_serde_arith(p, fp_miss, o.err, m[0]);
+                                k = 1;
+                            }
+                            for (; k < end_k; ++k) {
+                                *p++ = ',';
+                                p = put_serde_arith(p, fp_miss, o.err, m[k]);
+                            }
+                        }
+                    }
+                    *p++ = ']';
+                } else {
+                    o.p = p;
+                    o.fp_miss = fp_miss;
+                    write_direct(o, m);
+                    if (HYPERJSON_UNLIKELY(o.err != Error::Ok)) return;
+                    if (!o.ensure(Meta::kStaticBytes)) return;
+                    p = o.p;
+                    fp_miss = o.fp_miss;
+                }
+            }()), ...);
+        }(std::make_index_sequence<Meta::N>{});
+        if (HYPERJSON_UNLIKELY(o.err != Error::Ok)) return;
+        *p++ = '}';
+        o.p = p;
+        o.fp_miss = fp_miss;
+    }
+}
+
+template <class T>
+void write_direct(SerdeOut& o, const T& v) {
+    if constexpr (std::is_arithmetic_v<T>) {
+        if (!o.ensure(64)) return;
+        o.p = put_serde_arith(o.p, o.fp_miss, o.err, v);
+    } else if constexpr (std::is_same_v<T, std::string>) {
+        if (!o.ensure(v.size() * 6 + 4)) return;
+        char* p = o.p;
+        *p++ = '"';
+        p = escape_body<false, false>(v.data(), v.size(), p);
+        *p++ = '"';
+        o.p = p;
+    } else if constexpr (IsOptional<T>::value || IsUnique<T>::value) {
+        if (v) { write_direct(o, *v); }
+        else { if (!o.ensure(4)) return; std::memcpy(o.p, "null", 4); o.p += 4; }
+    } else if constexpr (IsVector<T>::value || IsArray<T>::value) {
+        using E = typename T::value_type;
+        const size_t n = v.size();
+        if (n == 0) {
+            if (!o.ensure(2)) return;
+            o.p[0] = '['; o.p[1] = ']'; o.p += 2;
+            return;
+        }
+        if constexpr (std::is_arithmetic_v<E>) {
+            if (!o.ensure(2)) return;
+            *o.p++ = '[';
+            size_t i = 0;
+            while (i < n) {
+                const size_t chunk = (n - i) < 64 ? (n - i) : 64;
+                if (!o.ensure(chunk * 64 + 4)) return;
+                char* p = o.p;
+                uint32_t fp_miss = o.fp_miss;
+                const size_t end_i = i + chunk;
+                if (i == 0) {
+                    p = put_serde_arith(p, fp_miss, o.err, static_cast<E>(v[0]));
+                    i = 1;
+                }
+                for (; i < end_i; ++i) {
+                    if (HYPERJSON_UNLIKELY(o.err != Error::Ok)) return;
+                    *p++ = ',';
+                    p = put_serde_arith(p, fp_miss, o.err, static_cast<E>(v[i]));
+                }
+                o.p = p;
+                o.fp_miss = fp_miss;
+                if (HYPERJSON_UNLIKELY(o.err != Error::Ok)) return;
+            }
+            *o.p++ = ']';
+        } else if constexpr (IsFixedRegStruct<E>::value) {
+            using Meta = SerdeWriteMeta<E>;
+            if (!o.ensure(2)) return;
+            *o.p++ = '[';
+            size_t i = 0;
+            while (i < n) {
+                const size_t chunk = (n - i) < 64 ? (n - i) : 64;
+                if (!o.ensure(chunk * (Meta::kStaticBytes + 1) + 4)) return;
+                char* p = o.p;
+                uint32_t fp_miss = o.fp_miss;
+                const size_t end_i = i + chunk;
+                if (i == 0) {
+                    p = write_fixed_struct_unchecked(p, fp_miss, o.err, v[0]);
+                    i = 1;
+                }
+                for (; i < end_i; ++i) {
+                    if (HYPERJSON_UNLIKELY(o.err != Error::Ok)) return;
+                    *p++ = ',';
+                    p = write_fixed_struct_unchecked(p, fp_miss, o.err, v[i]);
+                }
+                o.p = p;
+                o.fp_miss = fp_miss;
+                if (HYPERJSON_UNLIKELY(o.err != Error::Ok)) return;
+            }
+            *o.p++ = ']';
+        } else {
+            if (!o.ensure(2)) return;
+            *o.p++ = '[';
+            write_direct(o, v[0]);
+            for (size_t i = 1; i < n; ++i) {
+                if (HYPERJSON_UNLIKELY(o.err != Error::Ok)) return;
+                if (!o.ensure(1)) return;
+                *o.p++ = ',';
+                write_direct(o, v[i]);
+            }
+            if (HYPERJSON_UNLIKELY(o.err != Error::Ok)) return;
+            if (!o.ensure(1)) return;
+            *o.p++ = ']';
+        }
+    } else if constexpr (IsMap<T>::value) {
+        if (!o.ensure(2)) return;
+        *o.p++ = '{';
+        bool first = true;
+        for (const auto& [k, e] : v) {
+            if (HYPERJSON_UNLIKELY(o.err != Error::Ok)) return;
+            if (!o.ensure(k.size() * 6 + 6)) return;
+            char* p = o.p;
+            if (!first) *p++ = ',';
+            first = false;
+            *p++ = '"';
+            p = escape_body<false, false>(k.data(), k.size(), p);
+            *p++ = '"';
+            *p++ = ':';
+            o.p = p;
+            write_direct(o, e);
+        }
+        if (HYPERJSON_UNLIKELY(o.err != Error::Ok)) return;
+        if (!o.ensure(1)) return;
+        *o.p++ = '}';
+    } else if constexpr (Registered<T>) {
+        write_direct_struct(o, v);
+    } else {
+        static_assert(sizeof(T) == 0, "hyperjson serde: unsupported member type (register structs with HYPERJSON_FIELDS)");
+    }
+}
+
 
 // ---------------------------------------------------------------------------------------
 // Reading in one pass: the struct reader is a visitor of the validating parser, so the text is
@@ -732,48 +1161,28 @@ struct KeyPat {            // "\"name\":" as bytes; n == 0: the name is too long
 HYPERJSON_INLINE uint8_t peek(const uint8_t* p, const uint8_t* end) noexcept { return p < end ? *p : uint8_t{0}; }
 HYPERJSON_INLINE const uint8_t* skipws(const uint8_t* p, const uint8_t* end) noexcept { return *p <= ' ' ? sp::skip_ws_slow(p, end) : p; }
 
-// Skips one value (cur at its first byte, no whitespace before it), validating it as RFC 8259.
-// level is the nesting level a container starting here would have. Iterative: the cursor stays in
-// a register and each open container is one bit (1 = object); callers keep max_depth <= 1024.
-[[gnu::noinline]]
-inline bool skip_value(const uint8_t*& cur, const uint8_t* end, size_t level, size_t max_depth) noexcept {
-    const uint8_t* p = cur;
+// Skips one container (`*p` is '{' or '['), validating it as RFC 8259.
+// Returns pointer past the closing bracket, or nullptr on error.
+// level is the nesting level this container has; callers keep max_depth <= 1024.
+HYPERJSON_NOINLINE
+inline const uint8_t* skip_container(const uint8_t* p, const uint8_t* end, size_t level, size_t max_depth) noexcept {
     uint64_t kinds[16];
     size_t depth = 0;
     size_t room = max_depth >= level ? max_depth - level + 1 : 0;   // containers that may be open at once
     if (room > 1024) room = 1024;
+    bool cur_obj = false;
     uint8_t c;
     bool esc;
     Error e = Error::Ok;
     const uint8_t* k;
+    goto open_container;
+
 value:
     c = peek(p, end);
     if (c == '"') {
         k = sp::scan_string_fast(p + 1, end, esc, e);
-        if (!k) return false;
+        if (HYPERJSON_UNLIKELY(!k)) return nullptr;
         p = k + 1;
-    } else if (c == '{' || c == '[') {
-        if (depth >= room) return false;
-        p = skipws(p + 1, end);
-        if (peek(p, end) == (c == '{' ? '}' : ']')) {
-            ++p;
-        } else {
-            const size_t w = depth >> 6, bit = depth & 63;
-            const uint64_t isobj = c == '{';
-            kinds[w] = bit == 0 ? isobj : (kinds[w] & ~(uint64_t{1} << bit)) | (isobj << bit);
-            ++depth;
-            if (isobj) goto key;
-            goto value;
-        }
-    } else if (c == 't') {
-        if (end - p < 4 || std::memcmp(p, "true", 4) != 0) return false;
-        p += 4;
-    } else if (c == 'f') {
-        if (end - p < 5 || std::memcmp(p, "false", 5) != 0) return false;
-        p += 5;
-    } else if (c == 'n') {
-        if (end - p < 4 || std::memcmp(p, "null", 4) != 0) return false;
-        p += 4;
     } else if (c == '-' || static_cast<uint8_t>(c - '0') <= 9) {   // the number grammar only: the value is not needed
         auto dig = [](uint8_t x) { return static_cast<uint8_t>(x - '0') <= 9; };
         const uint8_t* const start = p;
@@ -781,85 +1190,251 @@ value:
         p += c == '-';
         if (*p == '0') ++p;
         else if (static_cast<uint8_t>(*p - '1') <= 8) { do ++p; while (dig(*p)); }
-        else return false;
-        if (*p == '.') { ++p; if (!dig(*p)) return false; do ++p; while (dig(*p)); }
-        if ((*p | 0x20) == 'e') { check_range = true; ++p; if (*p == '+' || *p == '-') ++p; if (!dig(*p)) return false; do ++p; while (dig(*p)); }
-        if (p > end) return false;
-        if (check_range || p - start > 300) {
+        else return nullptr;
+        if (*p == '.') { ++p; if (!dig(*p)) return nullptr; do ++p; while (dig(*p)); }
+        if ((*p | 0x20) == 'e') { check_range = true; ++p; if (*p == '+' || *p == '-') ++p; if (!dig(*p)) return nullptr; do ++p; while (dig(*p)); }
+        if (HYPERJSON_UNLIKELY(p > end)) return nullptr;
+        if (HYPERJSON_UNLIKELY(check_range || p - start > 300)) {
             Number n;
-            if (parse_number(reinterpret_cast<const char*>(start), n) != Error::Ok) return false;
+            if (parse_number(reinterpret_cast<const char*>(start), n) != Error::Ok) return nullptr;
         }
-    } else {
-        return false;
-    }
-after_value:
-    if (depth == 0) { cur = p; return true; }
-    p = skipws(p, end);
-    c = peek(p, end);
-    {
-        const size_t d = depth - 1;
-        const bool obj = (kinds[d >> 6] >> (d & 63)) & 1;
-        if (c == ',') {
-            p = skipws(p + 1, end);
-            if (obj) goto key;
+    } else if (c == '{' || c == '[') {
+    open_container:
+        c = *p;
+        if (HYPERJSON_UNLIKELY(depth >= room)) return nullptr;
+        p = skipws(p + 1, end);
+        const bool isobj = c == '{';
+        if (peek(p, end) == (isobj ? '}' : ']')) {
+            ++p;
+        } else {
+            const size_t w = depth >> 6, bit = depth & 63;
+            const uint64_t bval = static_cast<uint64_t>(cur_obj);
+            kinds[w] = bit == 0 ? bval : (kinds[w] & ~(uint64_t{1} << bit)) | (bval << bit);
+            ++depth;
+            cur_obj = isobj;
+            if (isobj) goto key;
             goto value;
         }
-        if (c != (obj ? '}' : ']')) return false;
-        ++p;
-        --depth;
-        goto after_value;
+    } else if (c == 't') {
+        if (end - p < 4 || std::memcmp(p, "true", 4) != 0) return nullptr;
+        p += 4;
+    } else if (c == 'f') {
+        if (end - p < 5 || std::memcmp(p, "false", 5) != 0) return nullptr;
+        p += 5;
+    } else if (c == 'n') {
+        if (end - p < 4 || std::memcmp(p, "null", 4) != 0) return nullptr;
+        p += 4;
+    } else {
+        return nullptr;
     }
+after_value:
+    if (depth == 0) return p;
+    p = skipws(p, end);
+    c = peek(p, end);
+    if (c == ',') {
+        p = skipws(p + 1, end);
+        if (cur_obj) goto key;
+        goto value;
+    }
+    if (c != (cur_obj ? '}' : ']')) return nullptr;
+    ++p;
+    --depth;
+    if (depth == 0) return p;
+    cur_obj = ((kinds[depth >> 6] >> (depth & 63)) & 1) != 0;
+    goto after_value;
 key:
-    if (peek(p, end) != '"') return false;
+    if (HYPERJSON_UNLIKELY(peek(p, end) != '"')) return nullptr;
     k = sp::scan_string_fast(p + 1, end, esc, e);
-    if (!k) return false;
+    if (HYPERJSON_UNLIKELY(!k)) return nullptr;
     p = skipws(k + 1, end);
-    if (peek(p, end) != ':') return false;
+    if (HYPERJSON_UNLIKELY(peek(p, end) != ':')) return nullptr;
     p = skipws(p + 1, end);
     goto value;
 }
 
-// One member's value at p (no whitespace before it). Advances p; false: not this type or malformed.
+// Skips one value (p at its first byte, no whitespace before it), validating it as RFC 8259.
+// Returns pointer past the value, or nullptr on error.
+HYPERJSON_INLINE
+const uint8_t* skip_value(const uint8_t* p, const uint8_t* end, size_t level, size_t max_depth) noexcept {
+    const uint8_t c = peek(p, end);
+    if (c == '"') {
+        bool esc;
+        Error e = Error::Ok;
+        const uint8_t* k = sp::scan_string_fast(p + 1, end, esc, e);
+        return k ? k + 1 : nullptr;
+    }
+    if (c == '{' || c == '[') return skip_container(p, end, level, max_depth);
+    if (c == '-' || static_cast<uint8_t>(c - '0') <= 9) {
+        auto dig = [](uint8_t x) { return static_cast<uint8_t>(x - '0') <= 9; };
+        const uint8_t* const start = p;
+        bool check_range = false;
+        p += c == '-';
+        if (*p == '0') ++p;
+        else if (static_cast<uint8_t>(*p - '1') <= 8) { do ++p; while (dig(*p)); }
+        else return nullptr;
+        if (*p == '.') { ++p; if (!dig(*p)) return nullptr; do ++p; while (dig(*p)); }
+        if ((*p | 0x20) == 'e') { check_range = true; ++p; if (*p == '+' || *p == '-') ++p; if (!dig(*p)) return nullptr; do ++p; while (dig(*p)); }
+        if (HYPERJSON_UNLIKELY(p > end)) return nullptr;
+        if (HYPERJSON_UNLIKELY(check_range || p - start > 300)) {
+            Number n;
+            if (parse_number(reinterpret_cast<const char*>(start), n) != Error::Ok) return nullptr;
+        }
+        return p;
+    }
+    if (c == 't') return (end - p >= 4 && std::memcmp(p, "true", 4) == 0) ? p + 4 : nullptr;
+    if (c == 'f') return (end - p >= 5 && std::memcmp(p, "false", 5) == 0) ? p + 5 : nullptr;
+    if (c == 'n') return (end - p >= 4 && std::memcmp(p, "null", 4) == 0) ? p + 4 : nullptr;
+    return nullptr;
+}
+
+template <class S> struct FlatReader;
+
+// One value at p (no whitespace before it). Advances p; false: not this type, too deep, or malformed.
+// Handles every serde type (scalars, strings, optionals, unique_ptr, vectors, arrays, maps, nested structs).
 template <class M>
-HYPERJSON_INLINE bool read_member(M& m, const uint8_t*& p, const uint8_t* end) {
+HYPERJSON_INLINE bool read_member(M& m, const uint8_t*& p, const uint8_t* end,
+                                  const SerdeOptions& so, size_t level, size_t max_depth) {
     if constexpr (std::is_same_v<M, bool>) {
         if (end - p >= 4 && std::memcmp(p, "true", 4) == 0) { m = true; p += 4; return true; }
         if (end - p >= 5 && std::memcmp(p, "false", 5) == 0) { m = false; p += 5; return true; }
         return false;
     } else if constexpr (std::is_integral_v<M>) {
-        const char* q = reinterpret_cast<const char*>(p);
+        const uint8_t* q = p;
+        bool neg = false;
+        if constexpr (std::is_signed_v<M>) {
+            neg = *q == '-';   // "-0" is a double in the tree, so it is not an integer here either
+            q += neg;
+        }
+        const uint8_t d0 = static_cast<uint8_t>(*q - '0');
+        if (HYPERJSON_LIKELY(static_cast<uint8_t>(d0 - 1) < 9)) {
+            uint64_t val = d0;
+            uint64_t d;
+            if ((d = static_cast<uint8_t>(q[1] - '0')) <= 9) { val = val * 10 + d;
+            if ((d = static_cast<uint8_t>(q[2] - '0')) <= 9) { val = val * 10 + d;
+            if ((d = static_cast<uint8_t>(q[3] - '0')) <= 9) { val = val * 10 + d;
+            if ((d = static_cast<uint8_t>(q[4] - '0')) <= 9) { val = val * 10 + d;
+            if ((d = static_cast<uint8_t>(q[5] - '0')) <= 9) { val = val * 10 + d;
+            if ((d = static_cast<uint8_t>(q[6] - '0')) <= 9) { val = val * 10 + d;
+            if ((d = static_cast<uint8_t>(q[7] - '0')) <= 9) {
+                goto slow_int;
+            } else q += 7;
+            } else q += 6;
+            } else q += 5;
+            } else q += 4;
+            } else q += 3;
+            } else q += 2;
+            } else q += 1;
+            const uint8_t sep = *q;
+            if (HYPERJSON_LIKELY(q <= end && (sep == ',' || sep == '}' || sep == ']' || sep == ' ' || sep == '\n' || sep == '\r' || sep == '\t' || q == end))) {
+                if constexpr (std::is_signed_v<M>) {
+                    const int64_t v = neg ? -static_cast<int64_t>(val) : static_cast<int64_t>(val);
+                    if constexpr (sizeof(M) < 8) if (v < static_cast<int64_t>(std::numeric_limits<M>::min()) || v > static_cast<int64_t>(std::numeric_limits<M>::max())) return false;
+                    m = static_cast<M>(v);
+                } else {
+                    if constexpr (sizeof(M) < 8) if (val > static_cast<uint64_t>(std::numeric_limits<M>::max())) return false;
+                    m = static_cast<M>(val);
+                }
+                p = q;
+                return true;
+            }
+            return false;
+        }
+        if (d0 == 0 && !neg) {
+            const uint8_t sep = q[1];
+            if (HYPERJSON_LIKELY(q + 1 <= end && (sep == ',' || sep == '}' || sep == ']' || sep == ' ' || sep == '\n' || sep == '\r' || sep == '\t' || q + 1 == end))) {
+                m = 0;
+                p = q + 1;
+                return true;
+            }
+            return false;
+        }
+    slow_int:
+        if (HYPERJSON_UNLIKELY(p >= end)) return false;
+        const char* qc = reinterpret_cast<const char*>(q);
         uint64_t u;
         if constexpr (std::is_signed_v<M>) {
-            const bool neg = *q == '-';   // "-0" is a double in the tree, so it is not an integer here either
-            q += neg;
-            if (parse_u64_advance(q, u) != Error::Ok) return false;
+            if (parse_u64_advance(qc, u) != Error::Ok) return false;
             int64_t v;
             if (neg) { if (u == 0 || u > (uint64_t{1} << 63)) return false; v = static_cast<int64_t>(0 - u); }
             else { if (u > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) return false; v = static_cast<int64_t>(u); }
             if constexpr (sizeof(M) < 8) if (v < static_cast<int64_t>(std::numeric_limits<M>::min()) || v > static_cast<int64_t>(std::numeric_limits<M>::max())) return false;
             m = static_cast<M>(v);
         } else {
-            if (parse_u64_advance(q, u) != Error::Ok) return false;
+            if (parse_u64_advance(qc, u) != Error::Ok) return false;
             if constexpr (sizeof(M) < 8) if (u > static_cast<uint64_t>(std::numeric_limits<M>::max())) return false;
             m = static_cast<M>(u);
         }
-        p = reinterpret_cast<const uint8_t*>(q);
-        return true;
+        p = reinterpret_cast<const uint8_t*>(qc);
+        return p <= end;
     } else if constexpr (std::is_floating_point_v<M>) {
+        if (HYPERJSON_UNLIKELY(p >= end)) return false;
+        const uint8_t* q = p;
+        const bool neg = (*q == '-');
+        q += neg;
+        const uint8_t d0 = static_cast<uint8_t>(*q - '0');
+        if (HYPERJSON_LIKELY(d0 <= 9)) {
+            uint64_t ival = d0;
+            const uint8_t* fs = q + 1;
+            if (d0 != 0) {
+                uint64_t d;
+                if ((d = static_cast<uint8_t>(*fs - '0')) <= 9) { ival = ival * 10 + d; ++fs;
+                if ((d = static_cast<uint8_t>(*fs - '0')) <= 9) { ival = ival * 10 + d; ++fs;
+                if ((d = static_cast<uint8_t>(*fs - '0')) <= 9) { ival = ival * 10 + d; ++fs;
+                if ((d = static_cast<uint8_t>(*fs - '0')) <= 9) { ival = ival * 10 + d; ++fs;
+                if ((d = static_cast<uint8_t>(*fs - '0')) <= 9) { ival = ival * 10 + d; ++fs;
+                if ((d = static_cast<uint8_t>(*fs - '0')) <= 9) { ival = ival * 10 + d; ++fs; }}}}}}
+            }
+            if (*fs == '.') {
+                ++fs;
+                const uint64_t fw = load_le64(fs);
+                if (ival < 1000 && is_8_digits(fw)) {
+                    double dv;
+                    if (const uint8_t* const e = sp::decimal_window(fs, fw, ival, neg, dv)) {
+                        if (HYPERJSON_UNLIKELY(e > end)) return false;
+                        p = e;
+                        m = static_cast<M>(dv);
+                        return true;
+                    }
+                }
+#if FLT_EVAL_METHOD == 0
+                const unsigned kf = leading_digits(fw);
+                if (HYPERJSON_LIKELY(kf >= 1 && kf < 8)) {
+                    const uint8_t* const e = fs + kf;
+                    if (HYPERJSON_LIKELY(e <= end && (e == end || ends_number(static_cast<char>(*e))))) {
+                        static constexpr uint64_t kP10U[8] = {1ULL, 10ULL, 100ULL, 1000ULL, 10000ULL, 100000ULL, 1000000ULL, 10000000ULL};
+                        static constexpr double   kP10D[8] = {1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7};
+                        const uint64_t w = ival * kP10U[kf] + chunk_value(fw, kf);
+                        double dv = static_cast<double>(w) / kP10D[kf];
+                        if (neg) dv = -dv;
+                        p = e;
+                        m = static_cast<M>(dv);
+                        return true;
+                    }
+                }
+#endif
+            } else if (fs <= end && (fs == end || ends_number(static_cast<char>(*fs)))) {
+                double dv = static_cast<double>(ival);
+                if (neg) dv = -dv;
+                p = fs;
+                m = static_cast<M>(dv);
+                return true;
+            }
+        }
         double d;
         if (parse_double_fast(reinterpret_cast<const char*>(p), d) != Error::Ok) return false;
-        while (p < end && (static_cast<uint8_t>(*p - '0') <= 9 || *p == '.' || *p == '-' || *p == '+' || (*p | 0x20) == 'e')) ++p;
+        p = sp::number_end(p);
+        if (HYPERJSON_UNLIKELY(p > end)) return false;
         m = static_cast<M>(d);
         return true;
     } else if constexpr (std::is_same_v<M, std::string>) {
-        if (peek(p, end) != '"') return false;
+        if (HYPERJSON_UNLIKELY(peek(p, end) != '"')) return false;
         bool esc;
         Error e = Error::Ok;
         const uint8_t* k = sp::scan_string_fast(p + 1, end, esc, e);
-        if (!k) return false;
+        if (HYPERJSON_UNLIKELY(!k)) return false;
         const char* b = reinterpret_cast<const char*>(p + 1);
         const size_t n = static_cast<size_t>(k - (p + 1));
-        if (!esc) {
+        if (HYPERJSON_LIKELY(!esc)) {
             m.assign(b, n);
         } else {
             m.resize(n);
@@ -867,14 +1442,150 @@ HYPERJSON_INLINE bool read_member(M& m, const uint8_t*& p, const uint8_t* end) {
         }
         p = k + 1;
         return true;
-    } else {   // std::optional<X>
+    } else if constexpr (IsOptional<M>::value) {
         if (peek(p, end) == 'n') {
             if (end - p < 4 || std::memcmp(p, "null", 4) != 0) return false;
             m.reset();
             p += 4;
             return true;
         }
-        return read_member(m.emplace(), p, end);
+        if constexpr (std::is_same_v<typename M::value_type, std::string>) {
+            if (HYPERJSON_UNLIKELY(peek(p, end) != '"')) return false;
+            bool esc;
+            Error e = Error::Ok;
+            const uint8_t* k = sp::scan_string_fast(p + 1, end, esc, e);
+            if (HYPERJSON_UNLIKELY(!k)) return false;
+            const char* b = reinterpret_cast<const char*>(p + 1);
+            const size_t n = static_cast<size_t>(k - (p + 1));
+            if (HYPERJSON_LIKELY(!esc)) {
+                m.emplace(b, n);
+            } else {
+                auto& s = m.emplace();
+                s.resize(n);
+                s.resize(unescape(std::string_view(b, n), s.data()));
+            }
+            p = k + 1;
+            return true;
+        }
+        return read_member(m.emplace(), p, end, so, level, max_depth);
+    } else if constexpr (IsUnique<M>::value) {
+        if (peek(p, end) == 'n') {
+            if (end - p < 4 || std::memcmp(p, "null", 4) != 0) return false;
+            m.reset();
+            p += 4;
+            return true;
+        }
+        m = std::make_unique<typename M::element_type>();
+        return read_member(*m, p, end, so, level, max_depth);
+    } else if constexpr (IsVector<M>::value) {
+        using E = typename M::value_type;
+        if (HYPERJSON_UNLIKELY(peek(p, end) != '[' || level > max_depth || level > 128)) return false;
+        m.clear();
+        const uint8_t* cur = skipws(p + 1, end);
+        if (peek(cur, end) == ']') {
+            p = cur + 1;
+            return true;
+        }
+        if constexpr (Registered<E>) {
+            const uint8_t* const first = cur;
+            const size_t rem_bytes = static_cast<size_t>(end - cur);
+            for (;;) {
+                if (HYPERJSON_UNLIKELY(peek(cur, end) != '{')) return false;
+                cur = skipws(cur + 1, end);
+                if (HYPERJSON_UNLIKELY(!FlatReader<E>::object(m.emplace_back(), cur, end, so, level + 1, max_depth))) return false;
+                if (m.size() == 32) {
+                    const size_t avg = static_cast<size_t>(cur - first) / 32 + 1;
+                    const size_t est = static_cast<size_t>(end - cur) / avg;
+                    m.reserve(m.size() + std::min(est + est / 16 + 8, (2 * rem_bytes + 4096) / sizeof(E)));
+                }
+                cur = skipws(cur, end);
+                const uint8_t c = peek(cur, end);
+                if (c == ']') { p = cur + 1; return true; }
+                if (HYPERJSON_UNLIKELY(c != ',')) return false;
+                cur = skipws(cur + 1, end);
+            }
+        } else {
+            for (;;) {
+                if constexpr (std::is_same_v<E, bool>) {
+                    bool b = false;
+                    if (HYPERJSON_UNLIKELY(!read_member(b, cur, end, so, level + 1, max_depth))) return false;
+                    m.push_back(b);
+                } else {
+                    if (HYPERJSON_UNLIKELY(!read_member(m.emplace_back(), cur, end, so, level + 1, max_depth))) return false;
+                }
+                cur = skipws(cur, end);
+                const uint8_t c = peek(cur, end);
+                if (c == ']') { p = cur + 1; return true; }
+                if (HYPERJSON_UNLIKELY(c != ',')) return false;
+                cur = skipws(cur + 1, end);
+            }
+        }
+    } else if constexpr (IsArray<M>::value) {
+        constexpr size_t K = std::tuple_size_v<M>;
+        if (HYPERJSON_UNLIKELY(peek(p, end) != '[' || level > max_depth || level > 128)) return false;
+        const uint8_t* cur = skipws(p + 1, end);
+        if constexpr (K == 0) {
+            if (peek(cur, end) != ']') return false;
+            p = cur + 1;
+            return true;
+        } else {
+            for (size_t i = 0; i < K; ++i) {
+                if (HYPERJSON_UNLIKELY(!read_member(m[i], cur, end, so, level + 1, max_depth))) return false;
+                cur = skipws(cur, end);
+                if (i + 1 < K) {
+                    if (HYPERJSON_UNLIKELY(peek(cur, end) != ',')) return false;
+                    cur = skipws(cur + 1, end);
+                } else {
+                    if (HYPERJSON_UNLIKELY(peek(cur, end) != ']')) return false;
+                    p = cur + 1;
+                    return true;
+                }
+            }
+            return false;
+        }
+    } else if constexpr (IsMap<M>::value) {
+        if (HYPERJSON_UNLIKELY(peek(p, end) != '{' || level > max_depth || level > 128)) return false;
+        m.clear();
+        const uint8_t* cur = skipws(p + 1, end);
+        if (peek(cur, end) == '}') {
+            p = cur + 1;
+            return true;
+        }
+        std::string key_buf;
+        for (;;) {
+            if (HYPERJSON_UNLIKELY(peek(cur, end) != '"')) return false;
+            bool esc;
+            Error e = Error::Ok;
+            const uint8_t* k = sp::scan_string_fast(cur + 1, end, esc, e);
+            if (HYPERJSON_UNLIKELY(!k)) return false;
+            const char* kb = reinterpret_cast<const char*>(cur + 1);
+            const size_t kn = static_cast<size_t>(k - (cur + 1));
+            if (HYPERJSON_LIKELY(!esc)) {
+                key_buf.assign(kb, kn);
+            } else {
+                key_buf.resize(kn);
+                key_buf.resize(unescape(std::string_view(kb, kn), key_buf.data()));
+            }
+            cur = skipws(k + 1, end);
+            if (HYPERJSON_UNLIKELY(peek(cur, end) != ':')) return false;
+            cur = skipws(cur + 1, end);
+            auto& slot = m[key_buf];
+            slot = typename M::mapped_type{};
+            if (HYPERJSON_UNLIKELY(!read_member(slot, cur, end, so, level + 1, max_depth))) return false;
+            cur = skipws(cur, end);
+            const uint8_t c = peek(cur, end);
+            if (c == '}') { p = cur + 1; return true; }
+            if (HYPERJSON_UNLIKELY(c != ',')) return false;
+            cur = skipws(cur + 1, end);
+        }
+    } else if constexpr (Registered<M>) {
+        if (HYPERJSON_UNLIKELY(peek(p, end) != '{' || level > max_depth || level > 128)) return false;
+        const uint8_t* cur = skipws(p + 1, end);
+        if (HYPERJSON_UNLIKELY(!FlatReader<M>::object(m, cur, end, so, level, max_depth))) return false;
+        p = cur;
+        return true;
+    } else {
+        static_assert(sizeof(M) == 0, "hyperjson serde: unsupported member type (register structs with HYPERJSON_FIELDS)");
     }
 }
 
@@ -884,11 +1595,16 @@ struct FlatReader {
     static constexpr size_t N = SF::N;
     static constexpr size_t kChain = N < 16 ? N : 16;   // members tried in declaration order, straight-line
     enum class Res { Closed, Drop, Fail };
+    struct RestRes { const uint8_t* cur; uint64_t seen; };
 
     static constexpr std::array<KeyPat, N> kPat = []<size_t... I>(std::index_sequence<I...>) {
         std::array<KeyPat, N> r{};
         auto one = [](KeyPat& k, const FieldName& f) {
             if (f.n + 3 > sizeof k.b) return;
+            for (size_t i = 0; i < f.n; ++i) {
+                const uint8_t c = static_cast<uint8_t>(f.full[i]);
+                if (c < 0x20 || c == '"' || c == '\\') return;
+            }
             k.b[0] = '"';
             for (size_t i = 0; i < f.n; ++i) k.b[1 + i] = f.full[i];
             k.b[1 + f.n] = '"';
@@ -899,8 +1615,34 @@ struct FlatReader {
         return r;
     }(std::make_index_sequence<N>{});
 
+    // 6-bit hash of the first two bytes after the opening quote (`p[1]`, `p[2]`) into a
+    // single 64-byte cache line for O(1) direct `"name":` dispatch in rest() without scanning.
+    static constexpr uint32_t key_hash2(uint8_t b1, uint8_t b2) noexcept {
+        return (((static_cast<uint32_t>(b1) | (static_cast<uint32_t>(b2) << 8)) * 40503u) >> 10) & 63u;
+    }
+    static constexpr std::array<uint8_t, 64> kSlot = []<size_t... I>(std::index_sequence<I...>) {
+        std::array<uint8_t, 64> t{};
+        for (auto& x : t) x = 0xFF;
+        auto add = [&](size_t idx) {
+            if (idx >= 16 || kPat[idx].n == 0) return;
+            const uint32_t h = key_hash2(static_cast<uint8_t>(kPat[idx].b[1]), static_cast<uint8_t>(kPat[idx].b[2]));
+            if (t[h] == 0xFF) t[h] = static_cast<uint8_t>(idx);
+        };
+        (add(I), ...);
+        return t;
+    }(std::make_index_sequence<N>{});
+
+    static constexpr uint64_t kLenMask = []<size_t... I>(std::index_sequence<I...>) {
+        return ((SF::kNames[I].n < 64 ? (1ULL << SF::kNames[I].n) : 0ULL) | ... | 0ULL);
+    }(std::make_index_sequence<N>{});
+    static constexpr bool kHasLongName = []<size_t... I>(std::index_sequence<I...>) {
+        return ((SF::kNames[I].n >= 64) || ... || false);
+    }(std::make_index_sequence<N>{});
+
     static constexpr uint64_t kRequired = []<size_t... I>(std::index_sequence<I...>) {
-        return ((IsOptional<std::remove_cvref_t<decltype(std::declval<S&>().*(std::get<I>(SF::kFields).ptr))>>::value ? 0ULL : (1ULL << I)) | ... | 0ULL);
+        return (((IsOptional<std::remove_cvref_t<decltype(std::declval<S&>().*(std::get<I>(SF::kFields).ptr))>>::value ||
+                  IsUnique<std::remove_cvref_t<decltype(std::declval<S&>().*(std::get<I>(SF::kFields).ptr))>>::value)
+                 ? 0ULL : (1ULL << I)) | ... | 0ULL);
     }(std::make_index_sequence<N>{});
 
     template <size_t I>
@@ -908,20 +1650,21 @@ struct FlatReader {
 
     // Member I, if the text at cur is exactly its `"name":`; then, after a comma, member I + 1, ...
     template <size_t I>
-    static HYPERJSON_INLINE Res chain(S& s, const uint8_t*& cur, const uint8_t* end, uint64_t& seen) {
+    static HYPERJSON_INLINE Res chain(S& s, const uint8_t*& cur, const uint8_t* end, uint64_t& seen,
+                                      const SerdeOptions& so, size_t level, size_t max_depth) {
         if constexpr (I >= kChain || kPat[I].n == 0) {
             return Res::Drop;
         } else {
             constexpr KeyPat kp = kPat[I];
             if (static_cast<size_t>(end - cur) < kp.n || std::memcmp(cur, kp.b, kp.n) != 0) return Res::Drop;
             const uint8_t* p = skipws(cur + kp.n, end);
-            if (!read_member(member<I>(s), p, end) || p > end) return Res::Fail;
+            if (!read_member(member<I>(s), p, end, so, level + 1, max_depth) || p > end) return Res::Fail;
             seen |= 1ULL << I;
             p = skipws(p, end);
             if (*p == ',') {
                 if (++p > end) return Res::Fail;
                 cur = skipws(p, end);
-                return chain<I + 1>(s, cur, end, seen);
+                return chain<I + 1>(s, cur, end, seen, so, level, max_depth);
             }
             if (*p == '}') {
                 if (++p > end) return Res::Fail;
@@ -932,101 +1675,115 @@ struct FlatReader {
         }
     }
 
-    [[gnu::noinline]] static bool dispatch(size_t idx, S& s, const uint8_t*& cur, const uint8_t* end) {
+    HYPERJSON_NOINLINE static const uint8_t* dispatch(size_t idx, S& s, const uint8_t* p, const uint8_t* end,
+                                                      const SerdeOptions& so, size_t level, size_t max_depth) {
         bool ok = false;
         [&]<size_t... I>(std::index_sequence<I...>) {
-            (void)((idx == I && (ok = read_member(member<I>(s), cur, end), true)) || ...);
+            (void)((idx == I && (ok = read_member(member<I>(s), p, end, so, level + 1, max_depth), true)) || ...);
         }(std::make_index_sequence<N>{});
-        return ok && cur <= end;
+        return (ok && p <= end) ? p : nullptr;
     }
 
-    // The rest of an object, any order: cur at a key (after_comma) or at the first key or '}'.
-    [[gnu::noinline]] static bool rest(S& s, const uint8_t*& cur, const uint8_t* end, uint64_t& seen, bool after_comma,
-                                       const SerdeOptions& so, size_t level, size_t max_depth) {
-        std::string scratch;
+    HYPERJSON_NOINLINE static size_t match_escaped_key(std::string_view key) {
+        std::string scratch(key.size() + 16, '\0');
+        const size_t ulen = unescape(key, scratch.data());
+        const std::string_view ukey(scratch.data(), ulen);
+        for (size_t i = 0; i < N; ++i) if (key_is(ukey, SF::kNames[i])) return i;
+        return N;
+    }
+
+    // The rest of an object, any order: p at a key (after_comma) or at the first key or '}'.
+    HYPERJSON_NOINLINE static RestRes rest(S& s, const uint8_t* p, const uint8_t* end, uint64_t seen, bool after_comma,
+                                           const SerdeOptions& so, size_t level, size_t max_depth) {
         for (;;) {
-            cur = skipws(cur, end);
-            uint8_t c = peek(cur, end);
-            if (c == '}' && !after_comma) { ++cur; return true; }   // "{}" ok, "{...,}" is not
-            if (c != '"') return false;
-            bool esc;
-            Error e = Error::Ok;
-            const uint8_t* k = sp::scan_string_fast(cur + 1, end, esc, e);
-            if (!k) return false;
-            std::string_view key(reinterpret_cast<const char*>(cur + 1), static_cast<size_t>(k - (cur + 1)));
-            if (esc) {
-                scratch.resize(key.size() + 16);   // room for the 16-byte compares in key_is
-                scratch.resize(unescape(key, scratch.data()));
-                scratch.reserve(scratch.size() + 16);
-                key = scratch;
+            p = skipws(p, end);
+            uint8_t c = peek(p, end);
+            if (c == '}' && !after_comma) return {p + 1, seen};   // "{}" ok, "{...,}" is not
+            if (HYPERJSON_UNLIKELY(c != '"')) return {nullptr, seen};
+            if constexpr (N > 0 && N <= 16) {
+                const uint8_t cand = kSlot[key_hash2(p[1], p[2])];
+                switch (cand) {
+#define HJ_REST_CASE(I) \
+                    case (I): if constexpr ((I) < N) { \
+                        constexpr KeyPat kp = kPat[(I)]; \
+                        if constexpr (kp.n != 0) { \
+                            if (HYPERJSON_LIKELY(static_cast<size_t>(end - p) >= kp.n && std::memcmp(p, kp.b, kp.n) == 0)) { \
+                                p = skipws(p + kp.n, end); \
+                                if (HYPERJSON_UNLIKELY(!read_member(member<(I)>(s), p, end, so, level + 1, max_depth) || p > end)) return {nullptr, seen}; \
+                                seen |= uint64_t{1} << (I); \
+                                goto after_val; \
+                            } \
+                        } \
+                    } break
+                    HJ_REST_CASE(0);  HJ_REST_CASE(1);  HJ_REST_CASE(2);  HJ_REST_CASE(3);
+                    HJ_REST_CASE(4);  HJ_REST_CASE(5);  HJ_REST_CASE(6);  HJ_REST_CASE(7);
+                    HJ_REST_CASE(8);  HJ_REST_CASE(9);  HJ_REST_CASE(10); HJ_REST_CASE(11);
+                    HJ_REST_CASE(12); HJ_REST_CASE(13); HJ_REST_CASE(14); HJ_REST_CASE(15);
+#undef HJ_REST_CASE
+                    default: break;
+                }
             }
-            cur = skipws(k + 1, end);
-            if (peek(cur, end) != ':') return false;
-            cur = skipws(cur + 1, end);
-            size_t idx = 0;
-            while (idx < N && !key_is(key, SF::kNames[idx])) ++idx;
-            if (idx == N) {
-                if (so.deny_unknown_fields || !skip_value(cur, end, level + 1, max_depth)) return false;
-            } else {
-                if (!dispatch(idx, s, cur, end)) return false;
-                seen |= 1ULL << idx;
+            {
+                bool esc;
+                Error e = Error::Ok;
+                const uint8_t* k = sp::scan_string_fast(p + 1, end, esc, e);
+                if (HYPERJSON_UNLIKELY(!k)) return {nullptr, seen};
+                std::string_view key(reinterpret_cast<const char*>(p + 1), static_cast<size_t>(k - (p + 1)));
+                p = skipws(k + 1, end);
+                if (HYPERJSON_UNLIKELY(peek(p, end) != ':')) return {nullptr, seen};
+                p = skipws(p + 1, end);
+                size_t idx = N;
+                if (HYPERJSON_UNLIKELY(esc)) {
+                    idx = match_escaped_key(key);
+                } else if (kHasLongName || (key.size() < 64 && ((kLenMask >> key.size()) & 1ULL))) {
+                    for (size_t i = 0; i < N; ++i) if (key_is(key, SF::kNames[i])) { idx = i; break; }
+                }
+                if (idx == N) {
+                    if (HYPERJSON_UNLIKELY(so.deny_unknown_fields)) return {nullptr, seen};
+                    p = skip_value(p, end, level + 1, max_depth);
+                    if (HYPERJSON_UNLIKELY(!p)) return {nullptr, seen};
+                } else {
+                    p = dispatch(idx, s, p, end, so, level, max_depth);
+                    if (HYPERJSON_UNLIKELY(!p)) return {nullptr, seen};
+                    seen |= 1ULL << idx;
+                }
             }
-            cur = skipws(cur, end);
-            c = peek(cur, end);
-            if (c == '}') { ++cur; return true; }
-            if (c != ',') return false;
-            ++cur;
+        after_val:
+            p = skipws(p, end);
+            c = peek(p, end);
+            if (c == '}') return {p + 1, seen};
+            if (HYPERJSON_UNLIKELY(c != ',')) return {nullptr, seen};
+            ++p;
             after_comma = true;
         }
     }
 
     // One object; cur just past its '{' and whitespace.
     static HYPERJSON_INLINE bool object(S& s, const uint8_t*& cur, const uint8_t* end, const SerdeOptions& so, size_t level, size_t max_depth) {
-        if (level > max_depth) return false;
-        uint64_t seen = 0;
-        Res r = chain<0>(s, cur, end, seen);
-        if (r == Res::Fail) return false;
-        if (r == Res::Drop && !rest(s, cur, end, seen, seen != 0, so, level, max_depth)) return false;
-        return !so.require_all_fields || (seen & kRequired) == kRequired;
+        if constexpr (N > 64) {
+            return false;
+        } else {
+            if (level > max_depth || level > 128) return false;
+            uint64_t seen = 0;
+            const Res r = chain<0>(s, cur, end, seen, so, level, max_depth);
+            if (HYPERJSON_UNLIKELY(r == Res::Fail)) return false;
+            if (r == Res::Drop) {
+                const RestRes rr = rest(s, cur, end, seen, seen != 0, so, level, max_depth);
+                if (HYPERJSON_UNLIKELY(!rr.cur)) return false;
+                cur = rr.cur;
+                seen = rr.seen;
+            }
+            return !so.require_all_fields || (seen & kRequired) == kRequired;
+        }
     }
 };
 
-// S, or a vector of S, from the text. false: failed (the caller reruns the event reader for the error).
+// Direct parser for any supported serde type. false: failed (the caller reruns the event reader for the error).
 template <class T>
 bool read_flat(T& out, const uint8_t* cur, size_t len, const SerdeOptions& so, size_t max_depth) {
-    using S = typename FlatRoot<T>::S;
-    using R = FlatReader<S>;
     const uint8_t* const end = cur + len;
     cur = skipws(cur, end);
-    if constexpr (FlatRoot<T>::vec) {
-        if (peek(cur, end) != '[' || max_depth < 1) return false;
-        out.clear();
-        cur = skipws(cur + 1, end);
-        if (peek(cur, end) == ']') {
-            ++cur;
-        } else {
-            const uint8_t* const first = cur;
-            for (;;) {
-                if (peek(cur, end) != '{') return false;
-                cur = skipws(cur + 1, end);
-                if (!R::object(out.emplace_back(), cur, end, so, 2, max_depth)) return false;
-                if (out.size() == 32) {   // size the vector once from the elements so far (never more than ~2x the input in bytes)
-                    const size_t avg = static_cast<size_t>(cur - first) / 32 + 1;
-                    const size_t est = static_cast<size_t>(end - cur) / avg;
-                    out.reserve(out.size() + std::min(est + est / 16 + 8, (2 * len + 4096) / sizeof(S)));
-                }
-                cur = skipws(cur, end);
-                const uint8_t c = peek(cur, end);
-                if (c == ']') { ++cur; break; }
-                if (c != ',') return false;
-                cur = skipws(cur + 1, end);
-            }
-        }
-    } else {
-        if (peek(cur, end) != '{') return false;
-        cur = skipws(cur + 1, end);
-        if (!R::object(out, cur, end, so, 1, max_depth)) return false;
-    }
+    if (!read_member(out, cur, end, so, 1, max_depth)) return false;
     return skipws(cur, end) == end;
 }
 
@@ -1064,17 +1821,27 @@ Error from_json(std::string_view json, T& out, const Options& opt = {}, const Se
         if (Error e = d.parse(json, opt); e != Error::Ok) return e;
         return detail::read_value(d.root(), out, so);
     }
-    if constexpr (detail::FlatRoot<T>::value) {
-        if (opt.max_depth <= 1024) {   // the direct reader recurses to skip unknown members: bound it
-            detail::InputGuard guard(json.data(), json.size());
-            if (detail::read_flat(out, reinterpret_cast<const uint8_t*>(guard.data()), json.size(), so, opt.max_depth)) return Error::Ok;
-        }   // any failure: the event reader below gives the error code
-    }
+    if (opt.max_depth <= 1024) {   // the direct reader bounds nesting to <= 128 and skipped values to <= 1024
+        detail::InputGuard guard(json.data(), json.size());
+        if (detail::read_flat(out, reinterpret_cast<const uint8_t*>(guard.data()), json.size(), so, opt.max_depth)) return Error::Ok;
+    }   // any failure: the event reader below gives the exact error code
     return detail::from_json_events(json, out, opt, so);
 }
 
 template <class T>
 Error to_json(const T& v, std::string& out, const WriteOptions& opt = {}) {
+    if (!opt.indent && !opt.escape_slash && !opt.escape_unicode && !opt.allow_nan_inf && !opt.nan_inf_as_null) {
+        detail::SerdeOut o;
+        if (!o.init(detail::estimate_json_size(v))) return o.err;
+        detail::write_direct(o, v);
+        if (HYPERJSON_UNLIKELY(o.err != Error::Ok)) return o.err;
+        if (opt.newline_at_end) {
+            if (!o.ensure(1)) return o.err;
+            *o.p++ = '\n';
+        }
+        out.assign(o.base, static_cast<size_t>(o.p - o.base));
+        return Error::Ok;
+    }
     Writer w(opt);
     detail::write_value(w, v);
     if (w.status() != Error::Ok) return w.status();

@@ -293,9 +293,13 @@ inline bool can_overread(const char* data, size_t len) noexcept {
     return false;
 #endif
 #endif
-    size_t n = len;
-    while (n > 0 && (data[n - 1] == ' ' || data[n - 1] == '\n' || data[n - 1] == '\r' || data[n - 1] == '\t')) --n;
-    if (n == 0 || (data[n - 1] != '}' && data[n - 1] != ']')) return false;
+    if (HYPERJSON_UNLIKELY(len == 0)) return false;
+    const char last_c = data[len - 1];
+    if (HYPERJSON_UNLIKELY(last_c != '}' && last_c != ']')) {
+        size_t n = len;
+        while (n > 0 && (data[n - 1] == ' ' || data[n - 1] == '\n' || data[n - 1] == '\r' || data[n - 1] == '\t')) --n;
+        if (n == 0 || (data[n - 1] != '}' && data[n - 1] != ']')) return false;
+    }
     const uintptr_t last = reinterpret_cast<uintptr_t>(data) + len - 1;  // address of the last byte
     return (last & 4095) + 1 + kOverread <= 4096;                        // the next 64 bytes share its page
 #endif
@@ -305,15 +309,18 @@ inline bool can_overread(const char* data, size_t len) noexcept {
 // one-off buffer instead so the thread does not keep a big allocation alive.
 class InputGuard {
 public:
-    InputGuard(const char* data, size_t len) {
-        if (can_overread(data, len)) { d_ = data; return; }
+    HYPERJSON_INLINE InputGuard(const char* data, size_t len) {
+        if (HYPERJSON_LIKELY(can_overread(data, len))) { d_ = data; return; }
+        init_copy(data, len);
+    }
+    const char* data() const noexcept { return d_; }
+private:
+    HYPERJSON_NOINLINE void init_copy(const char* data, size_t len) {
         PaddedBuffer* b = &local_;
         if (len <= (1u << 20)) { thread_local PaddedBuffer scratch; b = &scratch; }
         b->assign(data, len);
         d_ = b->data();
     }
-    const char* data() const noexcept { return d_; }
-private:
     const char* d_;
     PaddedBuffer local_;
 };
@@ -3377,16 +3384,32 @@ HYPERJSON_NOINLINE inline int lenient_value(const Options& opt, const char* p, E
 // A visitor may also ask to be told where documents start and end (parse_sax_many).
 template <class V> concept DocumentHooks = requires(V& v) { v.on_document_begin(); v.on_document_end(); };
 
+struct NullVisitor {
+    void on_object_begin() noexcept {}
+    void on_object_end() noexcept {}
+    void on_array_begin() noexcept {}
+    void on_array_end() noexcept {}
+    void on_key(std::string_view) noexcept {}
+    void on_string(std::string_view) noexcept {}
+    void on_number(double, const char*) noexcept {}
+    void on_bool(bool) noexcept {}
+    void on_null() noexcept {}
+};
+
 // The grammar automaton fused with Stage 1. d[0..len) is the document and the 64 bytes
 // after it must be readable. See Parser::parse_sax for the visitor interface. With Many,
 // the input is any number of documents one after another (separated by whitespace or not).
-template <typename V, bool Many = false>
-Error sax_run(const char* d, size_t len, V& vis, const Options& opt) noexcept {
+// With WriteIndex, each block's structural bitmask is also written to struct_out (same
+// layout as Parser::scan), letting Editor validate and index in a single pass.
+template <typename V, bool Many = false, bool WriteIndex = false>
+Error sax_run(const char* d, size_t len, V& vis, const Options& opt, uint64_t* struct_out = nullptr) noexcept {
+    (void)struct_out;
     if (HYPERJSON_UNLIKELY(len == 0)) return Many ? Error::Ok : Error::UnexpectedEnd;
     const uint8_t* const data = reinterpret_cast<const uint8_t*>(d);
     const bool validate_utf8 = opt.validate_utf8 && !opt.allow_invalid_unicode;
     constexpr bool kFlags = StringFlags<V>;
     constexpr bool kTyped = TypedNumbers<V>;
+    constexpr bool kValidateOnly = std::is_same_v<V, NullVisitor>;
 
     KindStack stack(opt.max_depth);
     bool esc_err = false;
@@ -3413,6 +3436,7 @@ Error sax_run(const char* d, size_t len, V& vis, const Options& opt) noexcept {
         }
         uint64_t structural, closeq, escaped, bs;
         st.block(p, validate_utf8, structural, closeq, escaped, bs);
+        if constexpr (WriteIndex) struct_out[idx >> 6] = structural;
         for (; escaped; escaped &= escaped - 1) esc_err |= !valid_escape_at(d + idx + ctz64(escaped), d);
         if constexpr (kFlags) {
             next_bs = bs;
@@ -3633,6 +3657,38 @@ value:
                 if (n.kind == NumKind::Int64) vis.on_int64(n.i, d + pos);
                 else if (n.kind == NumKind::UInt64) vis.on_uint64(n.u, d + pos);
                 else vis.on_double(n.d, d + pos);
+            } else if constexpr (kValidateOnly) {
+                // Validation only: numbers without an exponent and <= 300 chars cannot overflow double,
+                // so a direct RFC 8259 grammar check avoids full Eisel-Lemire conversion.
+                const char* q = d + pos;
+                if (*q == '-') ++q;
+                if (static_cast<uint8_t>(*q - '1') <= 8) {
+                    do ++q; while (static_cast<uint8_t>(*q - '0') <= 9);
+                } else if (*q == '0') {
+                    ++q;
+                } else {
+                    goto validate_num_slow;
+                }
+                if (*q == '.') {
+                    ++q;
+                    if (HYPERJSON_UNLIKELY(static_cast<uint8_t>(*q - '0') > 9)) goto validate_num_slow;
+                    do ++q; while (static_cast<uint8_t>(*q - '0') <= 9);
+                }
+                if (HYPERJSON_LIKELY(ends_value(*q) && static_cast<size_t>(q - (d + pos)) <= 300)) {
+                    HYPERJSON_SCALAR_END(static_cast<size_t>(q - d));
+                    goto after_value;
+                }
+            validate_num_slow:
+                double x = 0;
+                const Error e = parse_double_fast(d + pos, x);
+                if (HYPERJSON_UNLIKELY(e != Error::Ok)) {
+                    const int r = lenient(e, x);
+                    if (r == 2) { stack.pop(); vis.on_array_end(); goto after_value; }
+                    if (r == 0) return e == Error::TypeMismatch ? Error::InvalidSyntax : e;
+                    HYPERJSON_SKIP_SCALAR(pos);
+                    goto after_value;
+                }
+                HYPERJSON_NUMBER_END(pos);
             } else {
                 double x = 0;
                 const Error e = parse_double_fast(d + pos, x);
@@ -3720,6 +3776,13 @@ at_end:
     if (HYPERJSON_UNLIKELY(utf8_err)) return Error::InvalidUtf8;
 #endif
     if (HYPERJSON_UNLIKELY(!complete)) return stack.empty() ? Error::InvalidSyntax : Error::UnexpectedEnd;
+#if !HYPERJSON_ISA_SCALAR
+    if constexpr (WriteIndex) {
+        const size_t w = (len + 63) / 64;
+        struct_out[w] = 0;
+        struct_out[w + 1] = 0;
+    }
+#endif
     return Error::Ok;
 }
 
@@ -4059,20 +4122,6 @@ ErrorInfo parse_sax_ex(std::string_view json, V& vis, const Options& opt = {}) n
 }
 
 
-namespace detail {
-struct NullVisitor {
-    void on_object_begin() noexcept {}
-    void on_object_end() noexcept {}
-    void on_array_begin() noexcept {}
-    void on_array_end() noexcept {}
-    void on_key(std::string_view) noexcept {}
-    void on_string(std::string_view) noexcept {}
-    void on_number(double, const char*) noexcept {}
-    void on_bool(bool) noexcept {}
-    void on_null() noexcept {}
-};
-} // namespace detail
-
 // Full RFC 8259 validation of the whole document (grammar, numbers, literals, escapes,
 // control characters, UTF-8, nesting up to 1024): the SAX parser with a no-op visitor.
 inline Error validate(Parser& parser, const PaddedBuffer& buf) noexcept {
@@ -4084,5 +4133,31 @@ inline Error validate(std::string_view json, const Options& opt = {}) noexcept {
     detail::NullVisitor v;
     return parse_sax(json, v, opt);
 }
+
+namespace detail {
+// Validates buf against RFC 8259 and fills parser.index in a single Stage 1 pass (SIMD).
+inline Error validate_and_scan(Parser& parser, const PaddedBuffer& buf) noexcept {
+#if !HYPERJSON_ISA_SCALAR
+    const char* data = buf.data();
+    const size_t len = buf.size();
+    parser.index.data = data;
+    parser.index.len = len;
+    const size_t words = (len + 63) / 64;
+    parser.index.num_words = words;
+    if (HYPERJSON_UNLIKELY(parser.index.struct_masks.size() < words + 4)) {
+        parser.index.struct_masks.resize(words + 4);
+    }
+    if (HYPERJSON_UNLIKELY(len == 0)) return Error::UnexpectedEnd;
+    NullVisitor v;
+    Options opt;
+    opt.validate_utf8 = true;
+    return sax_run<NullVisitor, false, true>(data, len, v, opt, parser.index.struct_masks.data());
+#else
+    const Error v = validate(parser, buf);
+    if (v != Error::Ok) return v;
+    return parser.scan(buf);
+#endif
+}
+}  // namespace detail
 
 } // namespace hyperjson

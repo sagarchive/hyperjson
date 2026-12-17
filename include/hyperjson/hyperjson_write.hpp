@@ -512,7 +512,7 @@ HYPERJSON_INLINE char* write_double_dbox_fast(uint64_t bits, char* out) noexcept
     uint64_t hi8_ascii, lo_ascii;
     int exp10 = minus_k + 2;
     int tz;
-#if HYPERJSON_ISA_NEON || (HYPERJSON_HAS_X86 && defined(__SSE4_1__))
+#if HYPERJSON_ISA_NEON
     a = static_cast<uint32_t>((hi_spec * 1441151881ULL) >> 57);
     uint32_t hi8 = static_cast<uint32_t>(hi_spec) - a * 100000000u;
     const uint32_t dist = r - (delta >> 1) + 50;
@@ -667,7 +667,7 @@ HYPERJSON_INLINE char* format_fixed12(uint64_t iv, char* out) noexcept {
     }
     uint64_t a_hi4, a_lo8;
     int tz;
-#if HYPERJSON_ISA_NEON || (HYPERJSON_HAS_X86 && defined(__SSE4_1__))
+#if HYPERJSON_ISA_NEON
     uint64_t r_hi, r_lo;
     digits16(f_hi, f_lo, r_hi, r_lo);
     tz = std::countl_zero(r_lo) >> 3;
@@ -842,12 +842,163 @@ HYPERJSON_INLINE char* write_u_escape(unsigned cu, char* out) noexcept {
     return out + 6;
 }
 
+struct EscEntry {
+    char b[2];
+    uint8_t len;   // 1 = literal byte, 2 = 2-byte escape, 0 = \u00XX
+    uint8_t pad;
+};
+template <bool Slash>
+struct EscapeFastTable {
+    EscEntry v[256];
+    constexpr EscapeFastTable() : v{} {
+        for (int i = 0; i < 256; ++i) v[i] = {{static_cast<char>(i), 0}, 1, 0};
+        for (int i = 0; i < 0x20; ++i) v[i] = {{0, 0}, 0, 0};
+        v[static_cast<size_t>('"')]  = {{'\\', '"'},  2, 0};
+        v[static_cast<size_t>('\\')] = {{'\\', '\\'}, 2, 0};
+        v[static_cast<size_t>('\b')] = {{'\\', 'b'},  2, 0};
+        v[static_cast<size_t>('\f')] = {{'\\', 'f'},  2, 0};
+        v[static_cast<size_t>('\n')] = {{'\\', 'n'},  2, 0};
+        v[static_cast<size_t>('\r')] = {{'\\', 'r'},  2, 0};
+        v[static_cast<size_t>('\t')] = {{'\\', 't'},  2, 0};
+        if constexpr (Slash) v[static_cast<size_t>('/')] = {{'\\', '/'}, 2, 0};
+    }
+};
+inline constexpr EscapeFastTable<false> ESCAPE_FAST_NO_SLASH{};
+inline constexpr EscapeFastTable<true>  ESCAPE_FAST_SLASH{};
+
 // Writes the body of a JSON string (no quotes). out needs room for 6 * n bytes (12 per 4-byte
 // character when escaping Unicode).
 template <bool Slash, bool Uni>
 inline char* escape_body(const char* s, size_t n, char* out) noexcept {
     const uint8_t* p = reinterpret_cast<const uint8_t*>(s);
     size_t i = 0;
+    auto emit_ascii_esc = [](uint8_t c, char* dst) HYPERJSON_LAMBDA_INLINE -> char* {
+        if (const char e = ESCAPE_SHORT.v[c]) { dst[0] = '\\'; dst[1] = e; return dst + 2; }
+        return write_u_escape(c, dst);
+    };
+    // When Uni == false, clean chunks bulk-copy at SIMD/SWAR width, while chunks containing
+    // escapes emit both literal bytes and 2-byte escapes branch-free via a 1 KB table
+    // (eliminating branch mispredictions on dense escape runs).
+    if constexpr (!Uni) {
+        const auto& tbl = Slash ? ESCAPE_FAST_SLASH.v : ESCAPE_FAST_NO_SLASH.v;
+        auto emit_one = [&](uint8_t c) HYPERJSON_LAMBDA_INLINE {
+            const EscEntry e = tbl[c];
+            if (HYPERJSON_LIKELY(e.len != 0)) {
+                std::memcpy(out, e.b, 2);
+                out += e.len;
+            } else {
+                out = write_u_escape(c, out);
+            }
+        };
+        constexpr uint64_t K01 = 0x0101010101010101ULL, K7F = 0x7F7F7F7F7F7F7F7FULL, K80 = 0x8080808080808080ULL;
+        auto swar_dirty = [](uint64_t x) HYPERJSON_LAMBDA_INLINE -> uint64_t {
+            auto zb = [](uint64_t y) HYPERJSON_LAMBDA_INLINE { return ~(((y & K7F) + K7F) | y) & K80; };
+            uint64_t m = (~(((x & K7F) + 0x6060606060606060ULL) | x) & K80) | zb(x ^ (K01 * '"')) | zb(x ^ (K01 * '\\'));
+            if constexpr (Slash) m |= zb(x ^ (K01 * '/'));
+            return m;
+        };
+#if HYPERJSON_ISA_NEON
+        if (n >= 16) {
+            const uint8x16_t v_ctrl  = vdupq_n_u8(0x20);
+            const uint8x16_t v_quote = vdupq_n_u8('"');
+            const uint8x16_t v_bs    = vdupq_n_u8('\\');
+            const uint8x16_t v_slash = vdupq_n_u8('/');
+            bool all_clean = true;
+            while (i + 16 <= n) {
+                const uint8x16_t v = vld1q_u8(p + i);
+                uint8x16_t m = vorrq_u8(vorrq_u8(vcltq_u8(v, v_ctrl), vceqq_u8(v, v_quote)), vceqq_u8(v, v_bs));
+                if constexpr (Slash) m = vorrq_u8(m, vceqq_u8(v, v_slash));
+                if (vmaxvq_u8(m) == 0) {
+                    std::memcpy(out, p + i, 16);
+                    out += 16;
+                    i += 16;
+                    continue;
+                }
+                all_clean = false;
+                for (size_t k = 0; k < 16; ++k) emit_one(p[i + k]);
+                i += 16;
+            }
+            if (i < n && all_clean) {
+                const uint8x16_t v = vld1q_u8(p + n - 16);
+                uint8x16_t m = vorrq_u8(vorrq_u8(vcltq_u8(v, v_ctrl), vceqq_u8(v, v_quote)), vceqq_u8(v, v_bs));
+                if constexpr (Slash) m = vorrq_u8(m, vceqq_u8(v, v_slash));
+                if (HYPERJSON_LIKELY(vmaxvq_u8(m) == 0)) {
+                    const size_t rem = n - i;
+                    std::memcpy(out - (16 - rem), p + n - 16, 16);
+                    return out + rem;
+                }
+            }
+        } else if (n >= 8) {
+            if (HYPERJSON_LIKELY((swar_dirty(load_le64(p)) | swar_dirty(load_le64(p + n - 8))) == 0)) {
+                std::memcpy(out, p, 8);
+                std::memcpy(out + n - 8, p + n - 8, 8);
+                return out + n;
+            }
+        }
+#elif HYPERJSON_HAS_X86
+        if (n >= 16) {
+            const __m128i v_1f    = _mm_set1_epi8(0x1F);
+            const __m128i v_quote = _mm_set1_epi8('"');
+            const __m128i v_bs    = _mm_set1_epi8('\\');
+            const __m128i v_slash = _mm_set1_epi8('/');
+            bool all_clean = true;
+            while (i + 16 <= n) {
+                const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i));
+                __m128i m = _mm_or_si128(_mm_cmpeq_epi8(_mm_max_epu8(v, v_1f), v_1f),
+                                         _mm_or_si128(_mm_cmpeq_epi8(v, v_quote), _mm_cmpeq_epi8(v, v_bs)));
+                if constexpr (Slash) m = _mm_or_si128(m, _mm_cmpeq_epi8(v, v_slash));
+                if (_mm_movemask_epi8(m) == 0) {
+                    std::memcpy(out, p + i, 16);
+                    out += 16;
+                    i += 16;
+                    continue;
+                }
+                all_clean = false;
+                for (size_t k = 0; k < 16; ++k) emit_one(p[i + k]);
+                i += 16;
+            }
+            if (i < n && all_clean) {
+                const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + n - 16));
+                __m128i m = _mm_or_si128(_mm_cmpeq_epi8(_mm_max_epu8(v, v_1f), v_1f),
+                                         _mm_or_si128(_mm_cmpeq_epi8(v, v_quote), _mm_cmpeq_epi8(v, v_bs)));
+                if constexpr (Slash) m = _mm_or_si128(m, _mm_cmpeq_epi8(v, v_slash));
+                if (HYPERJSON_LIKELY(_mm_movemask_epi8(m) == 0)) {
+                    const size_t rem = n - i;
+                    std::memcpy(out - (16 - rem), p + n - 16, 16);
+                    return out + rem;
+                }
+            }
+        } else if (n >= 8) {
+            if (HYPERJSON_LIKELY((swar_dirty(load_le64(p)) | swar_dirty(load_le64(p + n - 8))) == 0)) {
+                std::memcpy(out, p, 8);
+                std::memcpy(out + n - 8, p + n - 8, 8);
+                return out + n;
+            }
+        }
+#else
+        if (n >= 8) {
+            bool all_clean = true;
+            while (i + 8 <= n) {
+                if (swar_dirty(load_le64(p + i)) == 0) {
+                    std::memcpy(out, p + i, 8);
+                    out += 8;
+                    i += 8;
+                    continue;
+                }
+                all_clean = false;
+                for (size_t k = 0; k < 8; ++k) emit_one(p[i + k]);
+                i += 8;
+            }
+            if (i < n && all_clean && HYPERJSON_LIKELY(swar_dirty(load_le64(p + n - 8)) == 0)) {
+                const size_t rem = n - i;
+                std::memcpy(out - (8 - rem), p + n - 8, 8);
+                return out + rem;
+            }
+        }
+#endif
+        for (; i < n; ++i) emit_one(p[i]);
+        return out;
+    }
     while (i < n) {
         const size_t k = clean_prefix<Slash, Uni>(p + i, n - i);
         // A fixed 16-byte copy when 16 input bytes remain: no call for the short runs between
@@ -860,8 +1011,7 @@ inline char* escape_body(const char* s, size_t n, char* out) noexcept {
         if (i >= n) break;
         const uint8_t c = p[i];
         if (c < 0x80) {
-            if (const char e = ESCAPE_SHORT.v[c]) { out[0] = '\\'; out[1] = e; out += 2; }   // a table, not a switch
-            else out = write_u_escape(c, out);
+            out = emit_ascii_esc(c, out);
             ++i;
             continue;
         }

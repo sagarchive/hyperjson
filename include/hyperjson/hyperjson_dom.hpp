@@ -34,6 +34,7 @@ namespace detail {
 struct OutBuf;
 template <bool Pretty, bool Checked = true> Error serialize_tape(const Document& d, size_t root, const WriteOptions& opt, OutBuf& out);
 bool write_compact(const Document& d, size_t root, const WriteOptions& opt, OutBuf& out);
+bool write_pretty(const Document& d, size_t root, const WriteOptions& opt, OutBuf& out);
 inline Error write_value(const Document& d, size_t i, const WriteOptions& opt, OutBuf& out);
 
 enum : uint8_t {
@@ -243,6 +244,7 @@ private:
     template <bool P, bool C> friend Error detail::serialize_tape(const Document&, size_t, const WriteOptions&, detail::OutBuf&);
     friend Error detail::write_value(const Document&, size_t, const WriteOptions&, detail::OutBuf&);
     friend bool detail::write_compact(const Document&, size_t, const WriteOptions&, detail::OutBuf&);
+    friend bool detail::write_pretty(const Document&, size_t, const WriteOptions&, detail::OutBuf&);
 
     void take(Document& o) noexcept {
         owned_ = std::move(o.owned_);
@@ -568,29 +570,12 @@ inline constexpr uint32_t kNullU32  = make_u32('n', 'u', 'l', 'l');
 [[gnu::noinline]]
 inline const uint8_t* scan_string_slow(const uint8_t* p, const uint8_t* end, bool& has_escape, Error& err) noexcept;
 
-[[gnu::always_inline]]
-inline const uint8_t* scan_string_fast(const uint8_t* p, const uint8_t* end, bool& has_escape, Error& err) noexcept {
-    has_escape = false;
+HYPERJSON_NOINLINE
+inline const uint8_t* scan_string_long(const uint8_t* p, const uint8_t* end, bool& has_escape, Error& err) noexcept {
 #if defined(HJSON_SP_NEON)
     const uint8x16_t v_quote = vdupq_n_u8('"');
     const uint8x16_t v_bs    = vdupq_n_u8('\\');
     const int8x16_t  v_ctrl  = vdupq_n_s8(0x20);
-    uint8x16_t v = vld1q_u8(p);
-    uint8x16_t sp = vorrq_u8(
-        vorrq_u8(vceqq_u8(v, v_quote), vceqq_u8(v, v_bs)),
-        vcltq_s8(vreinterpretq_s8_u8(v), v_ctrl)
-    );
-    uint64_t mask = vget_lane_u64(
-        vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(sp), 4)), 0
-    );
-    if (mask != 0) [[likely]] {
-        unsigned idx = static_cast<unsigned>(ctz64(mask)) >> 2;
-        const uint8_t* hit = p + idx;
-        if (hit < end && *hit == '"') [[likely]] return hit;
-        if (*hit < 0x20) { err = Error::UnescapedControlChar; return nullptr; }
-        return scan_string_slow(hit, end, has_escape, err);
-    }
-    p += 16;
     while (p < end) {
         uint8x16_t v0 = vld1q_u8(p);
         uint8x16_t s0 = vorrq_u8(
@@ -608,7 +593,8 @@ inline const uint8_t* scan_string_fast(const uint8_t* p, const uint8_t* end, boo
             );
             if (m0 != 0) {
                 const uint8_t* hit = p + (static_cast<unsigned>(ctz64(m0)) >> 2);
-                if (hit < end && *hit == '"') [[likely]] return hit;
+                if (hit >= end) { err = Error::UnclosedString; return nullptr; }
+                if (*hit == '"') [[likely]] return hit;
                 if (*hit < 0x20) { err = Error::UnescapedControlChar; return nullptr; }
                 return scan_string_slow(hit, end, has_escape, err);
             }
@@ -616,12 +602,14 @@ inline const uint8_t* scan_string_fast(const uint8_t* p, const uint8_t* end, boo
                 vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(s1), 4)), 0
             );
             const uint8_t* hit = p + 16 + (static_cast<unsigned>(ctz64(m1)) >> 2);
-            if (hit < end && *hit == '"') [[likely]] return hit;
+            if (hit >= end) { err = Error::UnclosedString; return nullptr; }
+            if (*hit == '"') [[likely]] return hit;
             if (*hit < 0x20) { err = Error::UnescapedControlChar; return nullptr; }
             return scan_string_slow(hit, end, has_escape, err);
         }
         p += 32;
     }
+    err = Error::UnclosedString;
     return nullptr;
 #elif defined(HJSON_SP_SSE2)
     const __m128i v_quote = _mm_set1_epi8('"');
@@ -636,12 +624,14 @@ inline const uint8_t* scan_string_fast(const uint8_t* p, const uint8_t* end, boo
         uint32_t mask = static_cast<uint32_t>(_mm_movemask_epi8(sp));
         if (mask != 0) [[likely]] {
             const uint8_t* hit = p + ctz64(mask);
-            if (hit < end && *hit == '"') [[likely]] return hit;
+            if (hit >= end) { err = Error::UnclosedString; return nullptr; }
+            if (*hit == '"') [[likely]] return hit;
             if (*hit < 0x20) { err = Error::UnescapedControlChar; return nullptr; }
             return scan_string_slow(hit, end, has_escape, err);
         }
         p += 16;
     }
+    err = Error::UnclosedString;
     return nullptr;
 #else
     if constexpr (std::endian::native == std::endian::little) {
@@ -653,20 +643,19 @@ inline const uint8_t* scan_string_fast(const uint8_t* p, const uint8_t* end, boo
         while (p < end) {
             uint64_t w;
             std::memcpy(&w, p, 8);
-            uint64_t q = w ^ kQt;
-            uint64_t b = w ^ kBs;
-            uint64_t m = (((w - kSp) & ~w)
-                       | ((q - kLo) & ~q)
-                       | ((b - kLo) & ~b)
-                       | (w & kHi)) & kHi;
+            const uint64_t q = w ^ kQt;
+            const uint64_t b = w ^ kBs;
+            const uint64_t m = ((w - kSp) | (q - kLo) | (b - kLo) | w) & kHi;
             if (m != 0) [[likely]] {
                 const uint8_t* hit = p + (ctz64(m) >> 3);
-                if (hit < end && *hit == '"') [[likely]] return hit;
+                if (hit >= end) { err = Error::UnclosedString; return nullptr; }
+                if (*hit == '"') [[likely]] return hit;
                 if (*hit < 0x20) { err = Error::UnescapedControlChar; return nullptr; }
                 return scan_string_slow(hit, end, has_escape, err);
             }
             p += 8;
         }
+        err = Error::UnclosedString;
         return nullptr;
     } else {
         while (p < end) {
@@ -675,9 +664,53 @@ inline const uint8_t* scan_string_fast(const uint8_t* p, const uint8_t* end, boo
             if (c == '\\' || c < 0x20 || c >= 0x80) return scan_string_slow(p, end, has_escape, err);
             ++p;
         }
+        err = Error::UnclosedString;
         return nullptr;
     }
 #endif
+}
+
+// Fast string scanner for direct readers (flat serde): handles strings up to 24 bytes in
+// GPRs via 8-byte SWAR with predicted bit-test exits (avoiding NEON-to-GPR cross-domain
+// stalls and ctz64 data-to-address stalls on short keys/fields), delegating longer runs
+// to scan_string_long. At most 24 bytes past end may be read (<= kOverread); every hit
+// is checked against end.
+HYPERJSON_INLINE
+const uint8_t* scan_string_fast(const uint8_t* p, const uint8_t* end, bool& has_escape, Error& err) noexcept {
+    has_escape = false;
+    if constexpr (std::endian::native == std::endian::little) {
+        constexpr uint64_t kLo = 0x0101010101010101ULL;
+        constexpr uint64_t kHi = 0x8080808080808080ULL;
+        constexpr uint64_t kQt = 0x2222222222222222ULL;
+        constexpr uint64_t kBs = 0x5C5C5C5C5C5C5C5CULL;
+        constexpr uint64_t kSp = 0x2020202020202020ULL;
+        uint64_t w, m;
+        for (int iter = 0; iter < 3; ++iter) {
+            std::memcpy(&w, p, 8);
+            const uint64_t q = w ^ kQt, b = w ^ kBs;
+            m = ((w - kSp) | (q - kLo) | (b - kLo) | w) & kHi;
+            if (m != 0) goto hit;
+            p += 8;
+        }
+        if (HYPERJSON_UNLIKELY(p >= end)) { err = Error::UnclosedString; return nullptr; }
+        return scan_string_long(p, end, has_escape, err);
+    hit:
+        uint8_t x;
+        if (m & (1ULL << 7))       { x = static_cast<uint8_t>(w); }
+        else if (m & (1ULL << 15)) { p += 1; x = static_cast<uint8_t>(w >> 8); }
+        else if (m & (1ULL << 23)) { p += 2; x = static_cast<uint8_t>(w >> 16); }
+        else if (m & (1ULL << 31)) { p += 3; x = static_cast<uint8_t>(w >> 24); }
+        else if (m & (1ULL << 39)) { p += 4; x = static_cast<uint8_t>(w >> 32); }
+        else if (m & (1ULL << 47)) { p += 5; x = static_cast<uint8_t>(w >> 40); }
+        else if (m & (1ULL << 55)) { p += 6; x = static_cast<uint8_t>(w >> 48); }
+        else                       { p += 7; x = static_cast<uint8_t>(w >> 56); }
+        if (HYPERJSON_LIKELY(p < end && x == '"')) return p;
+        if (p >= end) { err = Error::UnclosedString; return nullptr; }
+        if (x < 0x20) { err = Error::UnescapedControlChar; return nullptr; }
+        return scan_string_slow(p, end, has_escape, err);
+    } else {
+        return scan_string_long(p, end, has_escape, err);
+    }
 }
 
 template <bool CountEsc>
@@ -852,9 +885,9 @@ inline const uint8_t* number_end(const uint8_t* p) noexcept {
 // right, the token is exactly W * 10^-16, so Eisel-Lemire runs with a constant exponent and no branch depends
 // on how many digits there are. f = the first fraction digit, whose 8 digits are known to be digits. Returns
 // the byte after the token, or nullptr when the form is something else (16 or more digits, an exponent, junk).
-[[gnu::always_inline]]
-inline const uint8_t* decimal_window(const uint8_t* f, uint64_t ival, bool neg, double& out) noexcept {
-    const uint64_t a = load_le64(f), b = load_le64(f + 8);
+HYPERJSON_NOINLINE
+inline const uint8_t* decimal_window(const uint8_t* f, uint64_t a, uint64_t ival, bool neg, double& out) noexcept {
+    const uint64_t b = load_le64(f + 8);
     const uint64_t nb = ((b + 0x4646464646464646ULL) | (b - 0x3030303030303030ULL)) & 0x8080808080808080ULL;
     if (HYPERJSON_UNLIKELY(nb == 0)) return nullptr;                       // 16 or more digits
     const unsigned lb = ctz64(nb) >> 3;                                    // digits in the second word
@@ -1360,23 +1393,15 @@ value:   // cur at the first byte of a value
         goto after_value;
     num_frac:
 #if !defined(FLT_EVAL_METHOD) || FLT_EVAL_METHOD == 0
-        {   // int.frac with at most 7 digits each: all digits as one integer below 10^14, one exact division (Clinger)
+        {   // Check 8+ fraction digits first via one 8-byte SWAR load so full-precision coordinates
+            // (canada.json) skip the 7-multiply serial chain and go straight to decimal_window.
             ++cur;
             const uint8_t* const fs = cur;
-            uint64_t d = static_cast<uint8_t>(*cur - '0');
-            if (HYPERJSON_UNLIKELY(d > 9)) goto number_full;
-            uint64_t fr = d;
-            if ((d = static_cast<uint8_t>(fs[1] - '0')) <= 9) { fr = fr * 10 + d;
-            if ((d = static_cast<uint8_t>(fs[2] - '0')) <= 9) { fr = fr * 10 + d;
-            if ((d = static_cast<uint8_t>(fs[3] - '0')) <= 9) { fr = fr * 10 + d;
-            if ((d = static_cast<uint8_t>(fs[4] - '0')) <= 9) { fr = fr * 10 + d;
-            if ((d = static_cast<uint8_t>(fs[5] - '0')) <= 9) { fr = fr * 10 + d;
-            if ((d = static_cast<uint8_t>(fs[6] - '0')) <= 9) { fr = fr * 10 + d;
-            if ((d = static_cast<uint8_t>(fs[7] - '0')) <= 9) {
-                // eight or more fraction digits: one fixed window
+            const uint64_t fw = load_le64(fs);
+            if (is_8_digits(fw)) {
                 double v;
-                if (num_val < 1000) {
-                    if (const uint8_t* const e = sp::decimal_window(fs, num_val, num_neg, v)) {
+                if (HYPERJSON_LIKELY(num_val < 1000)) {
+                    if (const uint8_t* const e = sp::decimal_window(fs, fw, num_val, num_neg, v)) {
                         cur = e;
                         ++cnt;
                         *w++ = detail::make_tag(detail::T_DOUBLE, static_cast<uint64_t>(start - buf) & detail::kOffMask);
@@ -1385,7 +1410,18 @@ value:   // cur at the first byte of a value
                     }
                 }
                 goto number_full;
-            } else cur = fs + 7;
+            }
+            // int.frac with at most 7 digits each: all digits as one integer below 10^14, one exact division (Clinger)
+            uint64_t d = static_cast<uint8_t>(*fs - '0');
+            if (HYPERJSON_UNLIKELY(d > 9)) goto number_full;
+            uint64_t fr = d;
+            if ((d = static_cast<uint8_t>(fs[1] - '0')) <= 9) { fr = fr * 10 + d;
+            if ((d = static_cast<uint8_t>(fs[2] - '0')) <= 9) { fr = fr * 10 + d;
+            if ((d = static_cast<uint8_t>(fs[3] - '0')) <= 9) { fr = fr * 10 + d;
+            if ((d = static_cast<uint8_t>(fs[4] - '0')) <= 9) { fr = fr * 10 + d;
+            if ((d = static_cast<uint8_t>(fs[5] - '0')) <= 9) { fr = fr * 10 + d;
+            if ((d = static_cast<uint8_t>(fs[6] - '0')) <= 9) { fr = fr * 10 + d;
+                cur = fs + 7;
             } else cur = fs + 6;
             } else cur = fs + 5;
             } else cur = fs + 4;
@@ -1969,6 +2005,7 @@ inline bool write_compact(const Document& d, size_t root, const WriteOptions& op
     *p++ = obj ? '{' : '[';
     if (HYPERJSON_UNLIKELY(j >= end)) {
         *p++ = obj ? '}' : ']';
+        if (opt.newline_at_end) *p++ = '\n';
         out.n = static_cast<size_t>(p - out.p);
         return true;
     }
@@ -2068,6 +2105,7 @@ inline bool write_compact(const Document& d, size_t root, const WriteOptions& op
         for (;;) {
             *p++ = obj ? '}' : ']';
             if (nframes == 0) {
+                if (opt.newline_at_end) *p++ = '\n';
                 out.n = static_cast<size_t>(p - out.p);
                 return true;
             }
@@ -2079,6 +2117,178 @@ inline bool write_compact(const Document& d, size_t root, const WriteOptions& op
             obj = (f & 1) != 0;
             if (j < end) {
                 *p++ = ',';
+                break;
+            }
+        }
+    }
+}
+
+// Pretty-printed output of an object or array, the common case: no escape options, doubles
+// printed (not copied), and a buffer the caller sized for the worst case. Mirrors write_compact:
+// reducible loop, no `first` flag, single 16-byte store for "\n   ..." and ",\n   ...",
+// combined quote-copy for T_STR keys/values, and adaptive double writer.
+inline bool write_pretty(const Document& d, size_t root, const WriteOptions& opt, OutBuf& out) {
+    const uint64_t* const t = d.tape_;
+    auto ld = [&](size_t k) HYPERJSON_LAMBDA_INLINE { return Document::ld(t + k); };
+    const char* const base = d.base_;
+    const size_t step = opt.indent;
+    char* p = out.p + out.n;
+    uint64_t w = ld(root);
+    size_t j = root + 1, end = static_cast<size_t>(w & kPayloadMask);
+    bool obj = tag_of(w) == T_OBJ;
+    size_t ind = step;
+    uint32_t fp_miss = 0;
+    size_t frames[64];
+    size_t nframes = 0;
+    std::vector<size_t> deep;
+
+    static constexpr char kSpaces[16] = {' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '};
+    static constexpr char kNlSp[16]   = {'\n', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '};
+    static constexpr char kCmNlSp[16] = {',', '\n', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '};
+
+    auto put_nl = [&](size_t n) HYPERJSON_LAMBDA_INLINE {
+        if (HYPERJSON_LIKELY(n <= 15)) {
+            std::memcpy(p, kNlSp, 16);
+            p += 1 + n;
+        } else {
+            *p++ = '\n';
+            char* q = p;
+            p += n;
+            do { std::memcpy(q, kSpaces, 16); q += 16; } while (q < p);
+        }
+    };
+    auto put_comma_nl = [&](size_t n) HYPERJSON_LAMBDA_INLINE {
+        if (HYPERJSON_LIKELY(n <= 14)) {
+            std::memcpy(p, kCmNlSp, 16);
+            p += 2 + n;
+        } else {
+            p[0] = ','; p[1] = '\n'; p += 2;
+            char* q = p;
+            p += n;
+            do { std::memcpy(q, kSpaces, 16); q += 16; } while (q < p);
+        }
+    };
+    auto put_decoded = [&](size_t i, uint8_t tg) HYPERJSON_LAMBDA_INLINE -> size_t {
+        const std::string_view sv = d.string_at(i);
+        p = write_string(sv.data(), sv.size(), p, opt);
+        return i + (wide_tag(tg) ? 2 : 1);
+    };
+
+    *p++ = obj ? '{' : '[';
+    if (HYPERJSON_UNLIKELY(j >= end)) {
+        *p++ = obj ? '}' : ']';
+        if (opt.newline_at_end) *p++ = '\n';
+        out.n = static_cast<size_t>(p - out.p);
+        return true;
+    }
+    put_nl(ind);
+
+    for (;;) {
+        if (obj) {
+            const uint64_t kw = ld(j);
+            if (HYPERJSON_LIKELY(tag_of(kw) == T_STR)) {
+                const char* const kp = base + (kw & kOffMask);
+                const size_t kn = static_cast<size_t>((kw >> 36) & 0xFFFFF);
+                p = copy_bytes(p, kp - 1, kn + 2);
+                ++j;
+            } else {
+                j = put_decoded(j, tag_of(kw));
+            }
+            p[0] = ':'; p[1] = ' '; p += 2;
+        }
+        w = ld(j);
+        switch (tag_of(w)) {
+            case T_STR: {
+                const char* const sp = base + (w & kOffMask);
+                const size_t sn = static_cast<size_t>((w >> 36) & 0xFFFFF);
+                p = copy_bytes(p, sp - 1, sn + 2);
+                ++j;
+                break;
+            }
+            case T_INT:
+            case T_INT64:
+            case T_UINT64: {
+                uint64_t u;
+                if (HYPERJSON_LIKELY(tag_of(w) == T_INT)) {
+                    const int64_t v = static_cast<int64_t>(w << 8) >> 8;
+                    if (v < 0) { *p++ = '-'; u = static_cast<uint64_t>(-v); }
+                    else u = static_cast<uint64_t>(v);
+                    ++j;
+                } else if (tag_of(w) == T_INT64) {
+                    const int64_t v = static_cast<int64_t>(t[j + 1]);
+                    if (v < 0) { *p++ = '-'; u = 0ULL - static_cast<uint64_t>(v); }
+                    else u = static_cast<uint64_t>(v);
+                    j += 2;
+                } else {
+                    u = t[j + 1];
+                    j += 2;
+                }
+                p = write_u64(u, p);
+                break;
+            }
+            case T_NULL: case T_FALSE: case T_TRUE: {
+                static constexpr char kLit[3][8] = {{'n', 'u', 'l', 'l'}, {'f', 'a', 'l', 's', 'e'}, {'t', 'r', 'u', 'e'}};
+                static constexpr uint8_t kLen[3] = {4, 5, 4};
+                std::memcpy(p, kLit[tag_of(w)], 8);
+                p += kLen[tag_of(w)];
+                ++j;
+                break;
+            }
+            case T_DOUBLE: {
+                double v;
+                std::memcpy(&v, &t[j + 1], 8);
+                if (HYPERJSON_UNLIKELY(!std::isfinite(v))) return false;
+                const DoubleRes dr = write_double_adaptive(v, p, fp_miss);
+                p = dr.end;
+                fp_miss = dr.fp_miss;
+                j += 2;
+                break;
+            }
+            case T_OBJ: case T_ARR: {
+                const size_t cend = static_cast<size_t>(w & kPayloadMask);
+                if (cend == j + 1) {
+                    p[0] = tag_of(w) == T_OBJ ? '{' : '[';
+                    p[1] = tag_of(w) == T_OBJ ? '}' : ']';
+                    p += 2;
+                    j = cend + 1;
+                    break;
+                }
+                const size_t f = end << 1 | static_cast<size_t>(obj);
+                if (HYPERJSON_LIKELY(nframes < 64)) frames[nframes] = f; else deep.push_back(f);
+                ++nframes;
+                end = cend;
+                obj = tag_of(w) == T_OBJ;
+                ind += step;
+                *p++ = obj ? '{' : '[';
+                put_nl(ind);
+                ++j;
+                continue;
+            }
+            default:
+                j = put_decoded(j, tag_of(w));
+                break;
+        }
+        if (HYPERJSON_LIKELY(j < end)) {
+            put_comma_nl(ind);
+            continue;
+        }
+        for (;;) {
+            ind -= step;
+            put_nl(ind);
+            *p++ = obj ? '}' : ']';
+            if (nframes == 0) {
+                if (opt.newline_at_end) *p++ = '\n';
+                out.n = static_cast<size_t>(p - out.p);
+                return true;
+            }
+            j = end + 1;
+            --nframes;
+            size_t f;
+            if (HYPERJSON_LIKELY(nframes < 64)) f = frames[nframes]; else { f = deep.back(); deep.pop_back(); }
+            end = f >> 1;
+            obj = (f & 1) != 0;
+            if (j < end) {
+                put_comma_nl(ind);
                 break;
             }
         }
@@ -2341,6 +2551,10 @@ inline Error write_value(const Document& d, size_t i, const WriteOptions& opt, O
         const size_t bound = kCompactBound * len + d.tape_n_ * (2 + opt.indent * d.depth_) + 64;
         if (bound <= 32 * len + 4096) {
             if (!out.room(bound)) return Error::OutOfMemory;
+            const uint8_t tg = tag_of(Document::ld(d.tape_ + i));
+            if ((tg == T_OBJ || tg == T_ARR) && !opt.escape_slash && !opt.escape_unicode && !(opt.original_numbers && d.base_ != nullptr) &&
+                write_pretty(d, i, opt, out))
+                return Error::Ok;
             return serialize_tape<true, false>(d, i, opt, out);
         }
     }

@@ -28,12 +28,8 @@ public:
         edits_.clear();
         buf_.assign(json.data(), json.size());
         ready_ = false;
-        if (validate_input) {
-            const Error v = validate(parser_, buf_);
-            if (v != Error::Ok) return v;
-        }
-        const Error s = parser_.scan(buf_);
-        if (s != Error::Ok) return s;
+        const Error e = validate_input ? detail::validate_and_scan(parser_, buf_) : parser_.scan(buf_);
+        if (e != Error::Ok) return e;
         ready_ = true;
         return Error::Ok;
     }
@@ -102,7 +98,7 @@ public:
         std::string result;
         size_t total = buf_.size();
         for (const Splice& s : edits_) total += s.text.size();
-        result.reserve(total);
+        result.reserve(total + (verify_output ? detail::kOverread : 0));
         size_t pos = 0;
         for (const Splice& s : edits_) {
             result.append(buf_.data() + pos, s.begin - pos);
@@ -112,7 +108,11 @@ public:
         result.append(buf_.data() + pos, buf_.size() - pos);
         edits_.clear();
         if (verify_output) {
-            const Error e = validate(result);
+            const size_t n = result.size();
+            result.append(detail::kOverread, ' ');
+            detail::NullVisitor v;
+            const Error e = detail::sax_dispatch<false>(result.data(), n, v, {});
+            result.resize(n);
             if (e != Error::Ok) return e;  // an edit produced invalid JSON
         }
         out = std::move(result);

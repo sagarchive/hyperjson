@@ -163,37 +163,40 @@ its ratio, and the limits of the comparison are in [docs/benchmarks.md](docs/ben
 | Path query `statuses[*].retweet_count`, twitter.json | 6.94 | 5.10 | **12.16** | 1.75× |
 | Visit every value, twitter.json | 4.39 | 4.41 | **6.93** | 1.57× |
 | Visit every value, canada.json | 1.26 | 1.84 | **2.58** | 1.40× |
-| Parse and walk one 110-byte message | 106 ns | 127 ns | **68 ns** | 1.56× |
+| Parse and walk one 110-byte message | 106 ns | 121 ns | **65 ns** | 1.63× |
 | NDJSON, 1.2M documents, 10 cores | 4.86 | 2.35 | **23.09** | 4.7× |
-| Read, 4 pointer edits, write, twitter.json (trusted input) | n/a | 2.20 | **5.23** | 2.4× |
-| Build a tree, strings_escape_heavy.json | 0.59 | 0.31 | **1.09** | 1.85× |
-| Build a tree, gsoc-2018.json | 5.69 | 5.38 | **9.67** | 1.70× |
-| Build a tree, citm_catalog.json | 5.44 | 5.49 | **7.18** | 1.31× |
-| Build a tree, github_events.json | 5.01 | 5.29 | **6.82** | 1.29× |
-| Build a tree, update-center.json | 4.14 | 4.41 | **5.55** | 1.26× |
-| Build a tree, canada.json | 1.78 | 2.23 | **2.72** | 1.22× |
-| Build a tree, twitter.json | 4.67 | 5.15 | **5.96** | 1.16× |
-| Build a tree, records.json | 2.18 | 2.99 | **3.39** | 1.13× |
-| Build a tree, tiny_objects.json (`{"a":0}` repeated) | 1.37 | 2.26 | **2.49** | 1.10× |
-| Build a tree, mesh.json | 1.75 | 1.94 | **2.13** | 1.10× |
-| Serialize a tree, gsoc-2018.json | 1.07 | 6.91 | **15.03** | 2.18× |
-| Serialize a tree, update-center.json | 1.67 | 7.53 | **14.68** | 1.95× |
-| Serialize a tree, twitter.json | 2.12 | 9.29 | **15.11** | 1.63× |
-| Serialize a tree, mesh.json | 0.51 | 2.24 | **3.34** | 1.49× |
-| Serialize a tree, records.json | 0.97 | 4.17 | **5.57** | 1.34× |
-| Serialize a tree, canada.json | 0.53 | 1.65 | **2.17** | 1.32× |
-| Serialize a tree, github_events.json | 1.92 | 10.29 | **13.45** | 1.31× |
-| Serialize a tree, citm_catalog.json | 4.63 | 17.04 | **20.34** | 1.19× |
-| Serialize a tree, tiny_objects.json (`{"a":0}` repeated) | 0.88 | 2.82 | **3.25** | 1.15× |
-| Serialize a tree, strings_escape_heavy.json | 0.49 | 0.37 | **0.54** | 1.10× |
-| Struct mapping, 10 MB of records (`from_json` against a yyjson read plus a hand-written copy; 1.30× in the portable build) | n/a | 2.54 | **2.72** | 1.07× |
+| Read, 4 pointer edits, write, twitter.json (trusted input) | n/a | 2.22 | **5.29** | 2.38× |
+| Read, 4 pointer edits, write, twitter.json (validating `Editor` / `MutDoc + JSON Patch`) | n/a | 2.22 | **2.59 / 2.54** | 1.17× / 1.14× |
+| Build a tree, strings_escape_heavy.json | 0.59 | 0.31 | **1.13** | 1.92× |
+| Build a tree, gsoc-2018.json | 5.69 | 5.38 | **10.02** | 1.76× |
+| Build a tree, citm_catalog.json | 5.44 | 5.49 | **7.61** | 1.39× |
+| Build a tree, github_events.json | 5.01 | 5.29 | **7.05** | 1.33× |
+| Build a tree, update-center.json | 4.14 | 4.41 | **5.97** | 1.35× |
+| Build a tree, canada.json | 1.78 | 2.23 | **2.74** | 1.23× |
+| Build a tree, twitter.json | 4.67 | 5.15 | **6.09** | 1.18× |
+| Build a tree, records.json | 2.18 | 2.99 | **3.49** | 1.17× |
+| Build a tree, tiny_objects.json (`{"a":0}` repeated) | 1.37 | 2.26 | **2.66** | 1.18× |
+| Build a tree, mesh.json | 1.75 | 1.94 | **2.14** | 1.10× |
+| Serialize a tree, strings_escape_heavy.json | 0.46 | 0.37 | **2.67** | 5.80× |
+| Serialize a tree, gsoc-2018.json | 1.06 | 6.93 | **19.46** | 2.81× |
+| Serialize a tree, update-center.json | 1.66 | 7.62 | **14.92** | 1.96× |
+| Serialize a tree, twitter.json | 2.12 | 9.05 | **16.57** | 1.83× |
+| Serialize a tree, mesh.json | 0.51 | 2.24 | **3.48** | 1.55× |
+| Serialize a tree, github_events.json | 1.93 | 10.32 | **15.35** | 1.49× |
+| Serialize a tree, records.json | 0.95 | 4.28 | **5.82** | 1.36× |
+| Serialize a tree, canada.json | 0.53 | 1.67 | **2.17** | 1.30× |
+| Serialize a tree, tiny_objects.json (`{"a":0}` repeated) | 0.88 | 2.87 | **3.57** | 1.24× |
+| Serialize a tree, citm_catalog.json | 4.63 | 18.43 | **21.80** | 1.18× |
+| Struct mapping, 10 MB of records (`from_json` against a yyjson read plus a hand-written copy; 1.61× in the portable build) | n/a | 2.02 | **3.10** | 1.55× |
 
-All 21 paired workloads clear 1.05× against yyjson in both the SIMD build (1.07× to 3.49×,
-geomean 1.41×) and the portable `-DHYPERJSON_FORCE_SCALAR` build (1.14× to 1.88×, geomean
-1.33×), and stay at or above 1.07× across all eight code-layout builds of `make bench-layout`.
+All 21 paired workloads clear 1.08× against yyjson in both the SIMD build (1.10× to 7.25×,
+geomean 1.58×) and the portable `-DHYPERJSON_FORCE_SCALAR` build (1.09× to 8.10×, geomean
+1.48×), and stay at or above 1.07× across all eight code-layout builds of `make bench-layout`.
 
-Pretty-printing (4-space indent, against yyjson's pretty writer; median of three runs of `bench_dom`, not paired)
-is ahead on gsoc-2018.json (2.13×), twitter.json (1.81×), canada.json (1.66×), update-center.json (1.66×), citm_catalog.json (1.49×), mesh.json (1.46×), github_events.json (1.45×), strings_escape_heavy.json (1.45×) and tiny_objects.json (1.08×); level on records.json (0.99×).
+Pretty-printing (4-space indent, against yyjson's pretty writer in `bench_dom`, not paired)
+is ahead on every fixture: strings_escape_heavy.json (7.1×), gsoc-2018.json (3.0×),
+update-center.json (2.58×), twitter.json (2.29×), github_events.json (1.80×), citm_catalog.json (1.73×),
+canada.json (1.71×), mesh.json (1.62×), records.json (1.58×), and tiny_objects.json (1.42×).
 
 For tree building, hyperjson starts in a single-pass parser that scans strings in 8-byte SWAR words
 with predicted bit-test exits, skips indentation via overlapping 8-byte checks from nesting depth,

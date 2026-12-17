@@ -19,11 +19,97 @@ namespace detail {
 enum : uint8_t { M_NULL = 0, M_FALSE, M_TRUE, M_INT, M_UINT, M_DOUBLE, M_STRING, M_ARRAY, M_OBJECT, M_MEMBER };
 struct MNode {
     uint8_t type = M_NULL;
+    uint8_t flags = 0;             // bit 0: text is known clean JSON (no quotes, backslashes, or < 0x20)
     uint32_t next = 0;             // next sibling (0 = last)
-    uint32_t first = 0, last = 0;  // containers: first / last child. A member: first = its value node
-    uint32_t count = 0;            // containers: number of children
-    uint64_t a = 0, b = 0;         // int / uint / double bits; string: offset, length; member: key offset, length
+    union Payload {
+        struct { uint32_t first, last, count; } c;              // M_ARRAY / M_OBJECT
+        struct { uint64_t off; uint32_t len; uint32_t val; } m; // M_MEMBER: key (off, len), value node
+        struct { uint64_t a, b; } s;                            // M_INT / M_UINT / M_DOUBLE / M_STRING
+    } u{};
 };
+static_assert(sizeof(MNode) == 24, "compact mutable node");
+static_assert(std::is_trivially_copyable_v<MNode>, "MNode must be trivially copyable");
+
+// Lightweight growable buffer for trivially-copyable types: avoids zero-initialization on
+// reserve/grow and avoids out-of-line libc++ dylib calls in hot append loops.
+template <typename T>
+struct PodBuf {
+    T* ptr = nullptr;
+    size_t sz = 0;
+    size_t cap = 0;
+
+    PodBuf() noexcept = default;
+    ~PodBuf() { std::free(ptr); }
+    PodBuf(const PodBuf& o) {
+        if (o.sz) {
+            ptr = static_cast<T*>(std::malloc(o.sz * sizeof(T)));
+            if (!ptr) throw std::bad_alloc();
+            std::memcpy(ptr, o.ptr, o.sz * sizeof(T));
+            sz = cap = o.sz;
+        }
+    }
+    PodBuf& operator=(const PodBuf& o) {
+        if (this == &o) return *this;
+        if (o.sz > cap) {
+            T* np = static_cast<T*>(std::malloc(o.sz * sizeof(T)));
+            if (!np) throw std::bad_alloc();
+            std::free(ptr);
+            ptr = np;
+            cap = o.sz;
+        }
+        if (o.sz) std::memcpy(ptr, o.ptr, o.sz * sizeof(T));
+        sz = o.sz;
+        return *this;
+    }
+    PodBuf(PodBuf&& o) noexcept : ptr(o.ptr), sz(o.sz), cap(o.cap) { o.ptr = nullptr; o.sz = o.cap = 0; }
+    PodBuf& operator=(PodBuf&& o) noexcept {
+        if (this != &o) { std::free(ptr); ptr = o.ptr; sz = o.sz; cap = o.cap; o.ptr = nullptr; o.sz = o.cap = 0; }
+        return *this;
+    }
+
+    HYPERJSON_NOINLINE void grow(size_t need) {
+        size_t ncap = cap ? cap * 2 : 64;
+        while (ncap < need) ncap *= 2;
+        T* np = static_cast<T*>(std::realloc(ptr, ncap * sizeof(T)));
+        if (!np) throw std::bad_alloc();
+        ptr = np;
+        cap = ncap;
+    }
+    HYPERJSON_INLINE void reserve(size_t n) { if (HYPERJSON_UNLIKELY(n > cap)) grow(n); }
+    HYPERJSON_INLINE void ensure_extra(size_t n) { if (HYPERJSON_UNLIKELY(sz + n > cap)) grow(sz + n); }
+    HYPERJSON_INLINE T* data() noexcept { return ptr; }
+    HYPERJSON_INLINE const T* data() const noexcept { return ptr; }
+    HYPERJSON_INLINE size_t size() const noexcept { return sz; }
+    HYPERJSON_INLINE size_t capacity() const noexcept { return cap; }
+    HYPERJSON_INLINE void resize_down(size_t n) noexcept { sz = n; }
+    HYPERJSON_INLINE T& operator[](size_t i) noexcept { return ptr[i]; }
+    HYPERJSON_INLINE const T& operator[](size_t i) const noexcept { return ptr[i]; }
+    HYPERJSON_INLINE T& back() noexcept { return ptr[sz - 1]; }
+    HYPERJSON_INLINE void push_back(const T& v) {
+        if (HYPERJSON_UNLIKELY(sz == cap)) grow(sz + 1);
+        ptr[sz++] = v;
+    }
+    HYPERJSON_INLINE void append(const T* src, size_t n) {
+        if (HYPERJSON_UNLIKELY(sz + n > cap)) grow(sz + n);
+        if (n) std::memcpy(ptr + sz, src, n * sizeof(T));
+        sz += n;
+    }
+};
+struct MutUndoLog {
+    struct Entry { uint32_t idx; MNode node; };
+    size_t orig_nodes = 0;
+    size_t orig_arena = 0;
+    uint32_t orig_root = 0;
+    Entry inline_buf[32];
+    size_t n_inline = 0;
+    std::vector<Entry> overflow;
+    HYPERJSON_INLINE void record(uint32_t idx, const MNode& old) {
+        if (idx >= orig_nodes) return;
+        if (HYPERJSON_LIKELY(n_inline < 32)) inline_buf[n_inline++] = {idx, old};
+        else overflow.push_back({idx, old});
+    }
+};
+struct MutBuilder;
 }  // namespace detail
 
 class MutValue {
@@ -91,18 +177,24 @@ private:
 
 class MutDoc {
 public:
-    MutDoc() { nodes_.emplace_back(); }  // index 0 is "no node"
-    MutDoc(const MutDoc&) = default;
-    MutDoc& operator=(const MutDoc&) = default;
-    MutDoc(MutDoc&&) = default;
-    MutDoc& operator=(MutDoc&&) = default;
+    MutDoc() { nodes_.push_back(detail::MNode{}); }  // index 0 is "no node"
+    MutDoc(const MutDoc& o) : nodes_(o.nodes_), arena_(o.arena_), root_(o.root_), undo_(nullptr) {}
+    MutDoc& operator=(const MutDoc& o) {
+        if (this != &o) { nodes_ = o.nodes_; arena_ = o.arena_; root_ = o.root_; undo_ = nullptr; }
+        return *this;
+    }
+    MutDoc(MutDoc&& o) noexcept : nodes_(std::move(o.nodes_)), arena_(std::move(o.arena_)), root_(o.root_), undo_(nullptr) { o.root_ = 0; }
+    MutDoc& operator=(MutDoc&& o) noexcept {
+        if (this != &o) { nodes_ = std::move(o.nodes_); arena_ = std::move(o.arena_); root_ = o.root_; undo_ = nullptr; o.root_ = 0; }
+        return *this;
+    }
 
     MutValue null() { return make(detail::M_NULL); }
     MutValue boolean(bool v) { return make(v ? detail::M_TRUE : detail::M_FALSE); }
-    MutValue integer(int64_t v) { MutValue n = make(detail::M_INT); node(n).a = static_cast<uint64_t>(v); return n; }
-    MutValue uinteger(uint64_t v) { MutValue n = make(detail::M_UINT); node(n).a = v; return n; }
-    MutValue real(double v) { MutValue n = make(detail::M_DOUBLE); std::memcpy(&node(n).a, &v, 8); return n; }
-    MutValue string(std::string_view s) { MutValue n = make(detail::M_STRING); store(node(n).a, node(n).b, s); return n; }
+    MutValue integer(int64_t v) { MutValue n = make(detail::M_INT); node(n).u.s.a = static_cast<uint64_t>(v); return n; }
+    MutValue uinteger(uint64_t v) { MutValue n = make(detail::M_UINT); node(n).u.s.a = v; return n; }
+    MutValue real(double v) { MutValue n = make(detail::M_DOUBLE); std::memcpy(&node(n).u.s.a, &v, 8); return n; }
+    MutValue string(std::string_view s) { MutValue n = make(detail::M_STRING); store(node(n).u.s.a, node(n).u.s.b, s); return n; }
     MutValue array() { return make(detail::M_ARRAY); }
     MutValue object() { return make(detail::M_OBJECT); }
 
@@ -122,16 +214,35 @@ public:
 
     // Snapshots, for all-or-nothing edits.
     struct Snapshot { std::vector<detail::MNode> nodes; size_t arena; uint32_t root; };
-    Snapshot snapshot() const { return {nodes_, arena_.size(), root_}; }
-    void restore(Snapshot&& s) { nodes_ = std::move(s.nodes); arena_.resize(s.arena); root_ = s.root; }
+    Snapshot snapshot() const { return {std::vector<detail::MNode>(nodes_.data(), nodes_.data() + nodes_.size()), arena_.size(), root_}; }
+    void restore(Snapshot&& s) {
+        nodes_.resize_down(0);
+        nodes_.append(s.nodes.data(), s.nodes.size());
+        arena_.resize_down(s.arena);
+        root_ = s.root;
+    }
 
 private:
     friend class MutValue;
+    friend struct detail::MutBuilder;
+    friend Error apply_patch(MutDoc&, const Value&);
+    std::string serialize_compact(uint32_t root, bool newline_at_end) const;
+    HYPERJSON_INLINE void log_node(uint32_t idx) {
+        if (HYPERJSON_UNLIKELY(undo_ != nullptr)) undo_->record(idx, nodes_[idx]);
+    }
+    void restore_undo(const detail::MutUndoLog& u) {
+        for (size_t k = u.overflow.size(); k-- > 0;) nodes_[u.overflow[k].idx] = u.overflow[k].node;
+        for (size_t k = u.n_inline; k-- > 0;) nodes_[u.inline_buf[k].idx] = u.inline_buf[k].node;
+        nodes_.resize_down(u.orig_nodes);
+        arena_.resize_down(u.orig_arena);
+        root_ = u.orig_root;
+    }
     detail::MNode& node(MutValue v) noexcept { return nodes_[v.i_]; }
     const detail::MNode& node(MutValue v) const noexcept { return nodes_[v.i_]; }
     MutValue make(uint8_t type) {
-        nodes_.emplace_back();
-        nodes_.back().type = type;
+        detail::MNode nd;
+        nd.type = type;
+        nodes_.push_back(nd);
         return MutValue(this, static_cast<uint32_t>(nodes_.size() - 1));
     }
     void store(uint64_t& off, uint64_t& len, std::string_view s) {
@@ -142,20 +253,26 @@ private:
     std::string_view text(uint64_t off, uint64_t len) const noexcept { return std::string_view(arena_.data() + off, static_cast<size_t>(len)); }
     MutValue make_member(std::string_view key, MutValue v) {
         MutValue m = make(detail::M_MEMBER);
-        store(node(m).a, node(m).b, key);
-        node(m).first = v.i_;
+        uint64_t off, len;
+        store(off, len, key);
+        detail::MNode& nd = node(m);
+        nd.u.m.off = off;
+        nd.u.m.len = static_cast<uint32_t>(len);
+        nd.u.m.val = v.i_;
         return m;
     }
     void link_last(MutValue parent, MutValue child) {
+        log_node(parent.i_);
         detail::MNode& p = node(parent);
-        if (p.last) nodes_[p.last].next = child.i_; else p.first = child.i_;
-        p.last = child.i_;
-        ++p.count;
+        if (p.u.c.last) { log_node(p.u.c.last); nodes_[p.u.c.last].next = child.i_; } else p.u.c.first = child.i_;
+        p.u.c.last = child.i_;
+        ++p.u.c.count;
     }
 
-    std::vector<detail::MNode> nodes_;
-    std::string arena_;
+    detail::PodBuf<detail::MNode> nodes_;
+    detail::PodBuf<char> arena_;
     uint32_t root_ = 0;
+    detail::MutUndoLog* undo_ = nullptr;
 };
 
 // ---------------------------------------------------------------------------------------
@@ -182,62 +299,63 @@ inline Error MutValue::get_bool(bool& out) const noexcept {
 inline Error MutValue::get_int64(int64_t& out) const noexcept {
     if (!valid()) return Error::TypeMismatch;
     const detail::MNode& n = d_->nodes_[i_];
-    if (n.type == detail::M_INT) { out = static_cast<int64_t>(n.a); return Error::Ok; }
+    if (n.type == detail::M_INT) { out = static_cast<int64_t>(n.u.s.a); return Error::Ok; }
     return n.type == detail::M_UINT ? Error::NumberOverflow : Error::TypeMismatch;
 }
 inline Error MutValue::get_uint64(uint64_t& out) const noexcept {
     if (!valid()) return Error::TypeMismatch;
     const detail::MNode& n = d_->nodes_[i_];
-    if (n.type == detail::M_UINT) { out = n.a; return Error::Ok; }
-    if (n.type == detail::M_INT) { if (static_cast<int64_t>(n.a) < 0) return Error::NumberOverflow; out = n.a; return Error::Ok; }
+    if (n.type == detail::M_UINT) { out = n.u.s.a; return Error::Ok; }
+    if (n.type == detail::M_INT) { if (static_cast<int64_t>(n.u.s.a) < 0) return Error::NumberOverflow; out = n.u.s.a; return Error::Ok; }
     return Error::TypeMismatch;
 }
 inline Error MutValue::get_double(double& out) const noexcept {
     if (!valid()) return Error::TypeMismatch;
     const detail::MNode& n = d_->nodes_[i_];
     switch (n.type) {
-        case detail::M_INT: out = static_cast<double>(static_cast<int64_t>(n.a)); return Error::Ok;
-        case detail::M_UINT: out = static_cast<double>(n.a); return Error::Ok;
-        case detail::M_DOUBLE: std::memcpy(&out, &n.a, 8); return Error::Ok;
+        case detail::M_INT: out = static_cast<double>(static_cast<int64_t>(n.u.s.a)); return Error::Ok;
+        case detail::M_UINT: out = static_cast<double>(n.u.s.a); return Error::Ok;
+        case detail::M_DOUBLE: std::memcpy(&out, &n.u.s.a, 8); return Error::Ok;
         default: return Error::TypeMismatch;
     }
 }
 inline Error MutValue::get_string(std::string_view& out) const noexcept {
     if (!valid() || d_->nodes_[i_].type != detail::M_STRING) return Error::TypeMismatch;
-    out = d_->text(d_->nodes_[i_].a, d_->nodes_[i_].b);
+    out = d_->text(d_->nodes_[i_].u.s.a, d_->nodes_[i_].u.s.b);
     return Error::Ok;
 }
 
 inline void MutValue::set_null() noexcept { d_->nodes_[i_].type = detail::M_NULL; }
 inline void MutValue::set_bool(bool v) noexcept { d_->nodes_[i_].type = v ? detail::M_TRUE : detail::M_FALSE; }
-inline void MutValue::set_int64(int64_t v) noexcept { d_->nodes_[i_].type = detail::M_INT; d_->nodes_[i_].a = static_cast<uint64_t>(v); }
-inline void MutValue::set_uint64(uint64_t v) noexcept { d_->nodes_[i_].type = detail::M_UINT; d_->nodes_[i_].a = v; }
-inline void MutValue::set_double(double v) noexcept { d_->nodes_[i_].type = detail::M_DOUBLE; std::memcpy(&d_->nodes_[i_].a, &v, 8); }
+inline void MutValue::set_int64(int64_t v) noexcept { d_->nodes_[i_].type = detail::M_INT; d_->nodes_[i_].u.s.a = static_cast<uint64_t>(v); }
+inline void MutValue::set_uint64(uint64_t v) noexcept { d_->nodes_[i_].type = detail::M_UINT; d_->nodes_[i_].u.s.a = v; }
+inline void MutValue::set_double(double v) noexcept { d_->nodes_[i_].type = detail::M_DOUBLE; std::memcpy(&d_->nodes_[i_].u.s.a, &v, 8); }
 inline void MutValue::set_string(std::string_view v) {
     d_->nodes_[i_].type = detail::M_STRING;
+    d_->nodes_[i_].flags = 0;
     uint64_t off, len;
     d_->store(off, len, v);
-    d_->nodes_[i_].a = off;
-    d_->nodes_[i_].b = len;
+    d_->nodes_[i_].u.s.a = off;
+    d_->nodes_[i_].u.s.b = len;
 }
 
 inline size_t MutValue::size() const noexcept {
     if (!valid()) return 0;
     const detail::MNode& n = d_->nodes_[i_];
-    return (n.type == detail::M_ARRAY || n.type == detail::M_OBJECT) ? n.count : 0;
+    return (n.type == detail::M_ARRAY || n.type == detail::M_OBJECT) ? n.u.c.count : 0;
 }
 
 inline MutValue MutValue::operator[](size_t index) const noexcept {
     if (!is_array() || index >= size()) return {};
-    uint32_t c = d_->nodes_[i_].first;
+    uint32_t c = d_->nodes_[i_].u.c.first;
     for (size_t k = 0; k < index; ++k) c = d_->nodes_[c].next;
     return MutValue(d_, c);
 }
 
 inline MutValue MutValue::operator[](std::string_view key) const noexcept {
     if (!is_object()) return {};
-    for (uint32_t m = d_->nodes_[i_].first; m; m = d_->nodes_[m].next) {
-        if (d_->text(d_->nodes_[m].a, d_->nodes_[m].b) == key) return MutValue(d_, d_->nodes_[m].first);
+    for (uint32_t m = d_->nodes_[i_].u.c.first; m; m = d_->nodes_[m].next) {
+        if (d_->text(d_->nodes_[m].u.m.off, d_->nodes_[m].u.m.len) == key) return MutValue(d_, d_->nodes_[m].u.m.val);
     }
     return {};
 }
@@ -245,7 +363,7 @@ inline MutValue MutValue::operator[](std::string_view key) const noexcept {
 template <typename Fn>
 void MutValue::for_each_element(Fn&& fn) const {
     if (!is_array()) return;
-    for (uint32_t c = d_->nodes_[i_].first; c;) {
+    for (uint32_t c = d_->nodes_[i_].u.c.first; c;) {
         const uint32_t nx = d_->nodes_[c].next;
         fn(MutValue(d_, c));
         c = nx;
@@ -254,9 +372,9 @@ void MutValue::for_each_element(Fn&& fn) const {
 template <typename Fn>
 void MutValue::for_each_member(Fn&& fn) const {
     if (!is_object()) return;
-    for (uint32_t m = d_->nodes_[i_].first; m;) {
+    for (uint32_t m = d_->nodes_[i_].u.c.first; m;) {
         const uint32_t nx = d_->nodes_[m].next;
-        fn(d_->text(d_->nodes_[m].a, d_->nodes_[m].b), MutValue(d_, d_->nodes_[m].first));
+        fn(d_->text(d_->nodes_[m].u.m.off, d_->nodes_[m].u.m.len), MutValue(d_, d_->nodes_[m].u.m.val));
         m = nx;
     }
 }
@@ -270,45 +388,53 @@ inline Error MutValue::push_back(MutValue v) {
 inline Error MutValue::insert(size_t index, MutValue v) {
     if (!is_array() || !v.valid() || v.d_ != d_) return Error::TypeMismatch;
     detail::MNode& a = d_->nodes_[i_];
-    if (index > a.count) return Error::KeyNotFound;
-    if (index == a.count) { d_->link_last(*this, v); return Error::Ok; }
+    if (index > a.u.c.count) return Error::KeyNotFound;
+    if (index == a.u.c.count) { d_->link_last(*this, v); return Error::Ok; }
+    d_->log_node(i_);
+    d_->log_node(v.i_);
     d_->nodes_[v.i_].next = 0;
     if (index == 0) {
-        d_->nodes_[v.i_].next = a.first;
-        a.first = v.i_;
+        d_->nodes_[v.i_].next = a.u.c.first;
+        a.u.c.first = v.i_;
     } else {
-        uint32_t prev = a.first;
+        uint32_t prev = a.u.c.first;
         for (size_t k = 1; k < index; ++k) prev = d_->nodes_[prev].next;
+        d_->log_node(prev);
         d_->nodes_[v.i_].next = d_->nodes_[prev].next;
         d_->nodes_[prev].next = v.i_;
     }
-    ++a.count;
+    ++a.u.c.count;
     return Error::Ok;
 }
 
 inline Error MutValue::erase(size_t index) {
     if (!is_array()) return Error::TypeMismatch;
     detail::MNode& a = d_->nodes_[i_];
-    if (index >= a.count) return Error::KeyNotFound;
-    uint32_t prev = 0, cur = a.first;
+    if (index >= a.u.c.count) return Error::KeyNotFound;
+    uint32_t prev = 0, cur = a.u.c.first;
     for (size_t k = 0; k < index; ++k) { prev = cur; cur = d_->nodes_[cur].next; }
+    d_->log_node(i_);
+    d_->log_node(cur);
     const uint32_t nx = d_->nodes_[cur].next;
-    if (prev) d_->nodes_[prev].next = nx; else a.first = nx;
-    if (a.last == cur) a.last = prev;
+    if (prev) { d_->log_node(prev); d_->nodes_[prev].next = nx; } else a.u.c.first = nx;
+    if (a.u.c.last == cur) a.u.c.last = prev;
     d_->nodes_[cur].next = 0;
-    --a.count;
+    --a.u.c.count;
     return Error::Ok;
 }
 
 inline Error MutValue::replace(size_t index, MutValue v) {
     if (!is_array() || !v.valid() || v.d_ != d_) return Error::TypeMismatch;
     detail::MNode& a = d_->nodes_[i_];
-    if (index >= a.count) return Error::KeyNotFound;
-    uint32_t prev = 0, cur = a.first;
+    if (index >= a.u.c.count) return Error::KeyNotFound;
+    uint32_t prev = 0, cur = a.u.c.first;
     for (size_t k = 0; k < index; ++k) { prev = cur; cur = d_->nodes_[cur].next; }
+    d_->log_node(i_);
+    d_->log_node(v.i_);
+    d_->log_node(cur);
     d_->nodes_[v.i_].next = d_->nodes_[cur].next;
-    if (prev) d_->nodes_[prev].next = v.i_; else a.first = v.i_;
-    if (a.last == cur) a.last = v.i_;
+    if (prev) { d_->log_node(prev); d_->nodes_[prev].next = v.i_; } else a.u.c.first = v.i_;
+    if (a.u.c.last == cur) a.u.c.last = v.i_;
     d_->nodes_[cur].next = 0;
     return Error::Ok;
 }
@@ -321,8 +447,8 @@ inline Error MutValue::add(std::string_view key, MutValue v) {
 
 inline Error MutValue::set(std::string_view key, MutValue v) {
     if (!is_object() || !v.valid() || v.d_ != d_) return Error::TypeMismatch;
-    for (uint32_t m = d_->nodes_[i_].first; m; m = d_->nodes_[m].next) {
-        if (d_->text(d_->nodes_[m].a, d_->nodes_[m].b) == key) { d_->nodes_[m].first = v.i_; return Error::Ok; }
+    for (uint32_t m = d_->nodes_[i_].u.c.first; m; m = d_->nodes_[m].next) {
+        if (d_->text(d_->nodes_[m].u.m.off, d_->nodes_[m].u.m.len) == key) { d_->log_node(m); d_->nodes_[m].u.m.val = v.i_; return Error::Ok; }
     }
     return add(key, v);
 }
@@ -331,13 +457,15 @@ inline Error MutValue::erase(std::string_view key) {
     if (!is_object()) return Error::TypeMismatch;
     detail::MNode& o = d_->nodes_[i_];
     uint32_t prev = 0;
-    for (uint32_t m = o.first; m; prev = m, m = d_->nodes_[m].next) {
-        if (d_->text(d_->nodes_[m].a, d_->nodes_[m].b) != key) continue;
+    for (uint32_t m = o.u.c.first; m; prev = m, m = d_->nodes_[m].next) {
+        if (d_->text(d_->nodes_[m].u.m.off, d_->nodes_[m].u.m.len) != key) continue;
+        d_->log_node(i_);
+        d_->log_node(m);
         const uint32_t nx = d_->nodes_[m].next;
-        if (prev) d_->nodes_[prev].next = nx; else o.first = nx;
-        if (o.last == m) o.last = prev;
+        if (prev) { d_->log_node(prev); d_->nodes_[prev].next = nx; } else o.u.c.first = nx;
+        if (o.u.c.last == m) o.u.c.last = prev;
         d_->nodes_[m].next = 0;
-        --o.count;
+        --o.u.c.count;
         return Error::Ok;
     }
     return Error::KeyNotFound;
@@ -443,10 +571,10 @@ inline MutValue MutDoc::import(MutValue v) {
         const detail::MNode n = sd->nodes_[j.src];  // by value: nodes_ may reallocate below
         MutValue copy;
         switch (n.type) {
-            case detail::M_STRING: copy = string(std::string(sd->text(n.a, n.b))); break;
+            case detail::M_STRING: copy = string(std::string(sd->text(n.u.s.a, n.u.s.b))); break;
             case detail::M_ARRAY: copy = array(); break;
             case detail::M_OBJECT: copy = object(); break;
-            default: copy = make(n.type); node(copy).a = n.a; break;
+            default: copy = make(n.type); node(copy).u.s.a = n.u.s.a; break;
         }
         if (!j.dst_parent.valid()) result = copy;
         else if (j.has_key) link_last(j.dst_parent, make_member(j.key, copy));
@@ -454,12 +582,12 @@ inline MutValue MutDoc::import(MutValue v) {
         if (n.type == detail::M_ARRAY || n.type == detail::M_OBJECT) {
             // push children in reverse so they are linked in order
             std::vector<uint32_t> kids;
-            for (uint32_t c = n.first; c; c = sd->nodes_[c].next) kids.push_back(c);
+            for (uint32_t c = n.u.c.first; c; c = sd->nodes_[c].next) kids.push_back(c);
             for (size_t k = kids.size(); k-- > 0;) {
                 const uint32_t c = kids[k];
                 if (n.type == detail::M_OBJECT) {
                     const detail::MNode& m = sd->nodes_[c];
-                    work.push_back({m.first, copy, std::string(sd->text(m.a, m.b)), true});
+                    work.push_back({m.u.m.val, copy, std::string(sd->text(m.u.m.off, m.u.m.len)), true});
                 } else {
                     work.push_back({c, copy, {}, false});
                 }
@@ -470,40 +598,112 @@ inline MutValue MutDoc::import(MutValue v) {
 }
 
 namespace detail {
-// The SAX events of a document, turned into MutDoc nodes.
+// The SAX events of a document, turned into MutDoc nodes in one pass with direct arena writes.
 struct MutBuilder {
+    struct Frame { uint32_t node; bool is_obj; };
     MutDoc& doc;
-    std::vector<MutValue> stack;
-    std::string key;
-    std::string scratch;
-    MutValue top;
-    bool have_key = false;
+    Frame frames[64];
+    size_t depth = 0;
+    std::vector<Frame> deep;
+    uint32_t pending_member = 0;
+    uint32_t top = 0;
+    bool strict_clean = true;
 
-    explicit MutBuilder(MutDoc& d) : doc(d) {}
-    void place(MutValue n) {
-        if (stack.empty()) { top = n; return; }
-        MutValue c = stack.back();
-        if (c.is_object()) { c.add(key, n); } else { c.push_back(n); }
+    MutBuilder(MutDoc& d, bool clean) : doc(d), strict_clean(clean) {}
+
+    HYPERJSON_INLINE Frame& top_frame() noexcept {
+        return HYPERJSON_LIKELY(depth <= 64) ? frames[depth - 1] : deep.back();
     }
-    void on_object_begin() { MutValue o = doc.object(); place(o); stack.push_back(o); }
-    void on_object_end() { stack.pop_back(); }
-    void on_array_begin() { MutValue a = doc.array(); place(a); stack.push_back(a); }
-    void on_array_end() { stack.pop_back(); }
-    void on_key(std::string_view k, bool) { key.assign(unescape(k, scratch)); }
-    void on_string(std::string_view s, bool) { place(doc.string(unescape(s, scratch))); }
-    void on_int64(int64_t v, const char*) { place(doc.integer(v)); }
-    void on_uint64(uint64_t v, const char*) { place(doc.uinteger(v)); }
-    void on_double(double v, const char*) { place(doc.real(v)); }
-    void on_bool(bool v) { place(doc.boolean(v)); }
-    void on_null() { place(doc.null()); }
+    HYPERJSON_INLINE void push(uint32_t node, bool is_obj) {
+        if (HYPERJSON_LIKELY(depth < 64)) frames[depth] = {node, is_obj};
+        else deep.push_back({node, is_obj});
+        ++depth;
+    }
+    HYPERJSON_INLINE void pop() noexcept {
+        --depth;
+        if (HYPERJSON_UNLIKELY(depth >= 64)) deep.pop_back();
+    }
+    HYPERJSON_INLINE uint32_t alloc(uint8_t type, uint8_t flags = 0) {
+        const uint32_t id = static_cast<uint32_t>(doc.nodes_.size());
+        MNode nd;
+        nd.type = type;
+        nd.flags = flags;
+        doc.nodes_.push_back(nd);
+        return id;
+    }
+    HYPERJSON_INLINE void link(uint32_t parent, uint32_t child) noexcept {
+        MNode& p = doc.nodes_[parent];
+        if (p.u.c.last) doc.nodes_[p.u.c.last].next = child; else p.u.c.first = child;
+        p.u.c.last = child;
+        ++p.u.c.count;
+    }
+    HYPERJSON_INLINE void store_raw(uint64_t& off, uint64_t& len, std::string_view s, bool esc) {
+        off = doc.arena_.sz;
+        const size_t n = s.size();
+        doc.arena_.ensure_extra(n + 16);
+        if (HYPERJSON_LIKELY(!esc)) {
+            len = n;
+            if (HYPERJSON_LIKELY(n <= 16)) {
+                // s points into padded/overreadable JSON input; arena_ has +16 slack
+                char t[16];
+                std::memcpy(t, s.data(), 16);
+                std::memcpy(doc.arena_.ptr + off, t, 16);
+            } else {
+                std::memcpy(doc.arena_.ptr + off, s.data(), n);
+            }
+            doc.arena_.sz = off + n;
+        } else {
+            const size_t w = unescape(s, doc.arena_.ptr + off);
+            doc.arena_.sz = off + w;
+            len = w;
+        }
+    }
+    HYPERJSON_INLINE void place(uint32_t id) noexcept {
+        if (HYPERJSON_UNLIKELY(depth == 0)) { top = id; return; }
+        const Frame& f = top_frame();
+        if (f.is_obj) doc.nodes_[pending_member].u.m.val = id;
+        else link(f.node, id);
+    }
+    HYPERJSON_INLINE void on_object_begin() { const uint32_t id = alloc(M_OBJECT); place(id); push(id, true); }
+    HYPERJSON_INLINE void on_object_end() noexcept { pop(); }
+    HYPERJSON_INLINE void on_array_begin() { const uint32_t id = alloc(M_ARRAY); place(id); push(id, false); }
+    HYPERJSON_INLINE void on_array_end() noexcept { pop(); }
+    HYPERJSON_INLINE void on_key(std::string_view k, bool esc) {
+        uint64_t off, len;
+        store_raw(off, len, k, esc);
+        const uint32_t m = alloc(M_MEMBER, (!esc && strict_clean) ? uint8_t{1} : uint8_t{0});
+        MNode& nd = doc.nodes_[m];
+        nd.u.m.off = off;
+        nd.u.m.len = static_cast<uint32_t>(len);
+        link(top_frame().node, m);
+        pending_member = m;
+    }
+    HYPERJSON_INLINE void on_string(std::string_view s, bool esc) {
+        uint64_t off, len;
+        store_raw(off, len, s, esc);
+        const uint32_t id = alloc(M_STRING, (!esc && strict_clean) ? uint8_t{1} : uint8_t{0});
+        MNode& nd = doc.nodes_[id];
+        nd.u.s.a = off;
+        nd.u.s.b = len;
+        place(id);
+    }
+    HYPERJSON_INLINE void on_int64(int64_t v, const char*) { const uint32_t id = alloc(M_INT); doc.nodes_[id].u.s.a = static_cast<uint64_t>(v); place(id); }
+    HYPERJSON_INLINE void on_uint64(uint64_t v, const char*) { const uint32_t id = alloc(M_UINT); doc.nodes_[id].u.s.a = v; place(id); }
+    HYPERJSON_INLINE void on_double(double v, const char*) { const uint32_t id = alloc(M_DOUBLE); std::memcpy(&doc.nodes_[id].u.s.a, &v, 8); place(id); }
+    HYPERJSON_INLINE void on_bool(bool v) { place(alloc(v ? M_TRUE : M_FALSE)); }
+    HYPERJSON_INLINE void on_null() { place(alloc(M_NULL)); }
 };
 }  // namespace detail
 
 inline Error MutDoc::parse(std::string_view json, const Options& opt) {
-    detail::MutBuilder b(*this);
+    const size_t est_nodes = json.size() / 20 + 16;
+    if (nodes_.capacity() < nodes_.size() + est_nodes) nodes_.reserve(nodes_.size() + est_nodes);
+    const size_t est_arena = json.size() * 5 / 8 + 64;
+    if (arena_.capacity() < arena_.size() + est_arena) arena_.reserve(arena_.size() + est_arena);
+    detail::MutBuilder b(*this, !opt.allow_invalid_unicode);
     const Error e = parse_sax(json, b, opt);
     if (e != Error::Ok) return e;
-    root_ = b.top.i_;
+    root_ = b.top;
     return Error::Ok;
 }
 
@@ -521,53 +721,187 @@ inline void MutDoc::compact() {
 // ---------------------------------------------------------------------------------------
 inline Error MutValue::write(Writer& w) const {
     if (!valid()) return Error::TypeMismatch;
-    // a depth-first walk with an explicit stack: children are visited by following `next`
-    struct Item { uint32_t node; bool is_member; };
-    std::vector<Item> work;
-    work.push_back({i_, false});
-    constexpr uint32_t kClose = 0xFFFFFFFFu;
-    std::vector<bool> closers;  // true = object
-    while (!work.empty()) {
-        const Item it = work.back();
-        work.pop_back();
-        if (it.node == kClose) {
-            if (closers.back()) w.end_object(); else w.end_array();
-            closers.pop_back();
-            continue;
-        }
-        const detail::MNode& n = d_->nodes_[it.node];
-        uint32_t vnode = it.node;
-        if (n.type == detail::M_MEMBER) {
-            w.key(d_->text(n.a, n.b));
-            vnode = n.first;
-        }
+    // Forward-order iterative DFS: each open container keeps the next sibling to visit,
+    // so children are emitted in order with no per-container reversal allocation.
+    struct Frame { uint32_t next; bool is_obj; };
+    Frame frames[64];
+    size_t nf = 0;
+    std::vector<Frame> deep;
+    auto push = [&](uint32_t first, bool is_obj) {
+        if (HYPERJSON_LIKELY(nf < 64)) frames[nf] = {first, is_obj};
+        else deep.push_back({first, is_obj});
+        ++nf;
+    };
+    auto emit_value = [&](uint32_t vnode) {
         const detail::MNode& v = d_->nodes_[vnode];
         switch (v.type) {
             case detail::M_NULL: w.null(); break;
             case detail::M_FALSE: w.boolean(false); break;
             case detail::M_TRUE: w.boolean(true); break;
-            case detail::M_INT: w.int64(static_cast<int64_t>(v.a)); break;
-            case detail::M_UINT: w.uint64(v.a); break;
-            case detail::M_DOUBLE: { double x; std::memcpy(&x, &v.a, 8); w.real(x); break; }
-            case detail::M_STRING: w.string(d_->text(v.a, v.b)); break;
+            case detail::M_INT: w.int64(static_cast<int64_t>(v.u.s.a)); break;
+            case detail::M_UINT: w.uint64(v.u.s.a); break;
+            case detail::M_DOUBLE: { double x; std::memcpy(&x, &v.u.s.a, 8); w.real(x); break; }
+            case detail::M_STRING: w.string(d_->text(v.u.s.a, v.u.s.b)); break;
             case detail::M_ARRAY:
-            case detail::M_OBJECT: {
-                const bool obj = v.type == detail::M_OBJECT;
-                if (obj) w.begin_object(); else w.begin_array();
-                closers.push_back(obj);
-                work.push_back({kClose, false});
-                std::vector<uint32_t> kids;
-                for (uint32_t c = v.first; c; c = d_->nodes_[c].next) kids.push_back(c);
-                for (size_t k = kids.size(); k-- > 0;) work.push_back({kids[k], obj});
+                w.begin_array();
+                if (v.u.c.first) push(v.u.c.first, false); else w.end_array();
                 break;
-            }
+            case detail::M_OBJECT:
+                w.begin_object();
+                if (v.u.c.first) push(v.u.c.first, true); else w.end_object();
+                break;
             default: break;
+        }
+    };
+    emit_value(i_);
+    while (nf > 0) {
+        Frame& f = HYPERJSON_LIKELY(nf <= 64) ? frames[nf - 1] : deep.back();
+        const uint32_t cur = f.next;
+        if (cur == 0) {
+            const bool obj = f.is_obj;
+            --nf;
+            if (HYPERJSON_UNLIKELY(nf >= 64)) deep.pop_back();
+            if (obj) w.end_object(); else w.end_array();
+            continue;
+        }
+        const detail::MNode& n = d_->nodes_[cur];
+        f.next = n.next;
+        if (n.type == detail::M_MEMBER) {
+            w.key(d_->text(n.u.m.off, n.u.m.len));
+            emit_value(n.u.m.val);
+        } else {
+            emit_value(cur);
         }
     }
     return w.status();
 }
 
+inline std::string MutDoc::serialize_compact(uint32_t root, bool newline_at_end) const {
+    detail::OutBuf out;
+    if (!out.room(arena_.size() + nodes_.size() * 6 + 64)) return {};
+    const detail::MNode* const ns = nodes_.data();
+    const char* const ar = arena_.data();
+    const size_t ar_sz = arena_.size();
+    char* p = out.p;
+    char* limit = out.p + out.cap - 64;
+    uint32_t fp_miss = 0;
+    auto ensure = [&](size_t need) HYPERJSON_LAMBDA_INLINE -> bool {
+        if (HYPERJSON_LIKELY(p + need <= limit)) return true;
+        out.n = static_cast<size_t>(p - out.p);
+        if (!out.grow(need)) return false;
+        p = out.p + out.n;
+        limit = out.p + out.cap - 64;
+        return true;
+    };
+    auto put_str = [&](uint64_t off, uint64_t len, uint8_t flags) HYPERJSON_LAMBDA_INLINE -> bool {
+        const size_t n = static_cast<size_t>(len);
+        if (HYPERJSON_LIKELY(flags & 1u)) {
+            if (HYPERJSON_UNLIKELY(!ensure(n + 4))) return false;
+            *p++ = '"';
+            if (HYPERJSON_LIKELY(n <= 16 && off + 16 <= ar_sz)) {
+                char t[16];
+                std::memcpy(t, ar + off, 16);
+                std::memcpy(p, t, 16);
+                p += n;
+            } else {
+                std::memcpy(p, ar + off, n);
+                p += n;
+            }
+            *p++ = '"';
+            return true;
+        }
+        if (HYPERJSON_UNLIKELY(!ensure(n * 6 + 4))) return false;
+        *p++ = '"';
+        p = detail::escape_body<false, false>(ar + off, n, p);
+        *p++ = '"';
+        return true;
+    };
+    struct Frame { uint32_t next; uint8_t flags; };  // bit 0: is_obj, bit 1: has_emitted
+    Frame frames[64];
+    size_t nf = 0;
+    std::vector<Frame> deep;
+    auto push = [&](uint32_t first, bool is_obj) HYPERJSON_LAMBDA_INLINE {
+        const Frame fr{first, static_cast<uint8_t>(is_obj ? 1u : 0u)};
+        if (HYPERJSON_LIKELY(nf < 64)) frames[nf] = fr;
+        else deep.push_back(fr);
+        ++nf;
+    };
+    auto emit_value = [&](uint32_t vnode) HYPERJSON_LAMBDA_INLINE -> bool {
+        const detail::MNode& v = ns[vnode];
+        switch (v.type) {
+            case detail::M_NULL:
+                std::memcpy(p, "null", 4); p += 4;
+                return true;
+            case detail::M_FALSE:
+                std::memcpy(p, "false", 5); p += 5;
+                return true;
+            case detail::M_TRUE:
+                std::memcpy(p, "true", 4); p += 4;
+                return true;
+            case detail::M_INT:
+                p = detail::write_i64(static_cast<int64_t>(v.u.s.a), p);
+                return true;
+            case detail::M_UINT:
+                p = detail::write_u64(v.u.s.a, p);
+                return true;
+            case detail::M_DOUBLE: {
+                double x;
+                std::memcpy(&x, &v.u.s.a, 8);
+                if (HYPERJSON_UNLIKELY(!std::isfinite(x))) return false;
+                const auto dr = detail::write_double_adaptive(x, p, fp_miss);
+                p = dr.end;
+                fp_miss = dr.fp_miss;
+                return true;
+            }
+            case detail::M_STRING:
+                return put_str(v.u.s.a, v.u.s.b, v.flags);
+            case detail::M_ARRAY:
+                *p++ = '[';
+                if (v.u.c.first) push(v.u.c.first, false); else *p++ = ']';
+                return true;
+            case detail::M_OBJECT:
+                *p++ = '{';
+                if (v.u.c.first) push(v.u.c.first, true); else *p++ = '}';
+                return true;
+            default:
+                return true;
+        }
+    };
+    if (HYPERJSON_UNLIKELY(!ensure(40) || !emit_value(root))) return {};
+    while (nf > 0) {
+        if (HYPERJSON_UNLIKELY(!ensure(40))) return {};
+        Frame& f = HYPERJSON_LIKELY(nf <= 64) ? frames[nf - 1] : deep.back();
+        const uint32_t cur = f.next;
+        if (cur == 0) {
+            const bool obj = (f.flags & 1u) != 0;
+            --nf;
+            if (HYPERJSON_UNLIKELY(nf >= 64)) deep.pop_back();
+            *p++ = obj ? '}' : ']';
+            continue;
+        }
+        const detail::MNode& n = ns[cur];
+        f.next = n.next;
+        if (f.flags & 2u) *p++ = ','; else f.flags |= 2u;
+        if (n.type == detail::M_MEMBER) {
+            if (HYPERJSON_UNLIKELY(!put_str(n.u.m.off, n.u.m.len, n.flags))) return {};
+            *p++ = ':';
+            if (HYPERJSON_UNLIKELY(!ensure(40) || !emit_value(n.u.m.val))) return {};
+        } else {
+            if (HYPERJSON_UNLIKELY(!emit_value(cur))) return {};
+        }
+    }
+    if (newline_at_end) {
+        if (HYPERJSON_UNLIKELY(!ensure(2))) return {};
+        *p++ = '\n';
+    }
+    return std::string(out.p, static_cast<size_t>(p - out.p));
+}
+
 inline std::string MutValue::to_string(const WriteOptions& opt) const {
+    if (!valid()) return {};
+    if (!opt.indent && !opt.escape_slash && !opt.escape_unicode && !opt.allow_nan_inf && !opt.nan_inf_as_null) {
+        return d_->serialize_compact(i_, opt.newline_at_end);
+    }
     Writer w(opt);
     if (write(w) != Error::Ok) return {};
     w.finish();
@@ -724,8 +1058,16 @@ inline bool is_prefix_path(const std::string& from, const std::string& to) {  //
 // error the document is left as it was.
 inline Error apply_patch(MutDoc& doc, const Value& patch) {
     if (!patch.is_array()) return Error::PatchFailed;
-    MutDoc::Snapshot snap = doc.snapshot();
-    auto fail = [&](Error e) { doc.restore(std::move(snap)); return e; };
+    detail::MutUndoLog undo;
+    undo.orig_nodes = doc.nodes_.size();
+    undo.orig_arena = doc.arena_.size();
+    undo.orig_root = doc.root_;
+    struct UndoGuard {
+        MutDoc& d;
+        explicit UndoGuard(MutDoc& doc_, detail::MutUndoLog* u) noexcept : d(doc_) { d.undo_ = u; }
+        ~UndoGuard() { d.undo_ = nullptr; }
+    } guard(doc, &undo);
+    auto fail = [&](Error e) { doc.undo_ = nullptr; doc.restore_undo(undo); return e; };
     for (Value op : patch.array()) {
         if (!op.is_object()) return fail(Error::PatchFailed);
         const std::string_view name = op["op"].as_string();
@@ -779,6 +1121,7 @@ inline Error apply_patch(MutDoc& doc, const Value& patch) {
         }
         if (e != Error::Ok) return fail(e);
     }
+    doc.undo_ = nullptr;
     return Error::Ok;
 }
 
