@@ -77,6 +77,17 @@ int main() {
         assert(e != Error::Ok);                                                             // the input must be valid
     });
 
+    RUN_TEST("1b. a scalar root with trailing blanks is verified without reading past the buffer", {
+        for (size_t pad = 0; pad < 40; ++pad) {
+            const std::string text = "\t\"\"" + std::string(pad, '\t') + "\n";
+            Editor ed;
+            std::string res;
+            assert(ed.open(text) == Error::Ok);
+            assert(ed.replace("", "\"\"") == Error::Ok);
+            assert(ed.apply(res) == Error::Ok && res == text);
+        }
+    });
+
     RUN_TEST("2. remove takes the comma with it", {
         assert(edit_once(R"({"a":1,"b":2,"c":3})", "remove", "/a", "") == R"({"b":2,"c":3})");
         assert(edit_once(R"({"a":1,"b":2,"c":3})", "remove", "/b", "") == R"({"a":1,"c":3})");

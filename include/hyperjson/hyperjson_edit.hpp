@@ -109,7 +109,10 @@ public:
         edits_.clear();
         if (verify_output) {
             const size_t n = result.size();
-            result.append(detail::kOverread, ' ');
+            // the same padding PaddedBuffer gives: one space, then zeros. Spaces all the way would let a scan over trailing
+            // whitespace (a scalar root such as "x" followed by blanks) run off the end of the buffer.
+            result.append(1, ' ');
+            result.append(detail::kOverread - 1, '\0');
             detail::NullVisitor v;
             const Error e = detail::sax_dispatch<false>(result.data(), n, v, {});
             result.resize(n);
