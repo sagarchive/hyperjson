@@ -11,6 +11,12 @@ on:
       base_ref:
         description: Ref to compare the selected ref against, built and measured on the same machine (empty = no comparison)
         default: main
+      cxx:
+        description: C++ compiler for the selected ref
+        default: g++-13
+      base_cxx:
+        description: C++ compiler for the base ref (empty = same as cxx). To compare compilers on one commit, give base_ref the same commit and different cxx and base_cxx.
+        default: ""
 
 jobs:
   counters:
@@ -22,7 +28,6 @@ jobs:
           - {os: ubuntu-24.04-arm, name: linux-arm}
     runs-on: ${{ matrix.os }}
     name: counters ${{ matrix.name }}
-    env: {CXX: g++-13}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -37,10 +42,14 @@ jobs:
           echo "perf_event_paranoid: $(cat /proc/sys/kernel/perf_event_paranoid)"
       - name: Build
         run: |
-          sudo apt-get update && sudo apt-get install -y g++-13 python3
+          sudo apt-get update && sudo apt-get install -y g++-13 clang-18 python3
+          $CXX --version | head -1
           make fetch-real
           make bench-counters
-          if [ -d base ]; then make -C base fetch-real bench-counters; fi
+          if [ -d base ]; then CXX="${BASE_CXX:-$CXX}" make -C base fetch-real bench-counters; fi
+        env:
+          CXX: ${{ inputs.cxx }}
+          BASE_CXX: ${{ inputs.base_cxx }}
       - name: Counters
         env: {ROUNDS: "${{ inputs.rounds }}"}
         run: |
@@ -68,7 +77,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "## counters ${{ matrix.name }}"
+            echo "## counters ${{ matrix.name }} (new: ${{ inputs.cxx }}, base: ${{ inputs.base_cxx || inputs.cxx }})"
             if grep -q "no hardware counters" counters-${{ matrix.name }}.log; then
               echo "**This runner does not expose hardware performance counters** ($(grep -m1 'no hardware counters' counters-${{ matrix.name }}.log)). Times only."
             else
