@@ -13,6 +13,8 @@ jobs:
           - {os: macos-latest,     cxx: clang++,  name: macos-arm}
     runs-on: ${{ matrix.os }}
     name: ${{ matrix.name }}
+    # GitHub's macOS arm64 pool is short of capacity and cancels jobs that wait too long for a runner; that must not fail the run.
+    continue-on-error: ${{ matrix.name == 'macos-arm' }}
     env: {CXX: "${{ matrix.cxx }}"}
     steps:
       - uses: actions/checkout@v4
